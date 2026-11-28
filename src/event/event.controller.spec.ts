@@ -49,11 +49,16 @@ const row = {
 
 const detailRow = {
   ...row,
+  // Planejamento interno (GOL-297): está na linha do banco, mas não na resposta.
+  expectedAudience: null,
   status: 'published' as const,
   organization: {
     id: 'org-1',
     name: 'Centro Acadêmico',
     description: 'Agremiação estudantil',
+    photoUrl: null,
+    titleColor: null,
+    descriptionColor: null,
     representativeId: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),

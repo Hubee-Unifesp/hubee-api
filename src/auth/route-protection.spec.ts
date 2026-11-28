@@ -14,10 +14,11 @@ import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { createAiRateLimitStoreProvider } from '../ai/guards/ai-throttler.guard';
-import { EventAiDraftController } from '../event/ai-draft/event-ai-draft.controller';
+import { EventAiAssistantController } from '../event/ai-assistant/event-ai-assistant.controller';
 import { EventController } from '../event/event.controller';
 import { EventService } from '../event/event.service';
 import { ExpensesController } from '../expenses/expenses.controller';
+import { InstallmentsController } from '../expenses/installments/installments.controller';
 import { HealthController } from '../health/health.controller';
 import { NotificationsController } from '../notifications/notifications.controller';
 import { OrganizationEventController } from '../organization-event/organization-event.controller';
@@ -26,6 +27,8 @@ import { OrderController } from '../order/order.controller';
 import { OrganizationController } from '../organization/organization.controller';
 import { CheckoutController } from '../payment/checkout.controller';
 import { PaymentController } from '../payment/payment.controller';
+import { PlanningAiController } from '../planning/ai/planning-ai.controller';
+import { PlanningController } from '../planning/planning.controller';
 import { SuppliersController } from '../suppliers/suppliers.controller';
 import { TaskController } from '../task/task.controller';
 import { TicketController } from '../ticket/ticket.controller';
@@ -41,12 +44,15 @@ import { events } from '../database/schema';
  */
 const CONTROLLERS: Type[] = [
   EventController,
-  EventAiDraftController,
+  EventAiAssistantController,
   TicketTypeController,
   OrganizationController,
   VenueController,
   SuppliersController,
   ExpensesController,
+  InstallmentsController,
+  PlanningController,
+  PlanningAiController,
   TaskController,
   PaymentController,
   CheckoutController,
@@ -116,6 +122,33 @@ const ORGANIZER_WRITE_ROUTES = [
   'PATCH /events/:eventId/ticket-types/:id',
   'DELETE /events/:eventId/ticket-types/:id',
   'POST /venues',
+  'POST /events/:eventId/tasks',
+  'PATCH /events/:eventId/tasks/:id',
+  'DELETE /events/:eventId/tasks/:id',
+  'POST /events/:eventId/expenses',
+  'POST /events/:eventId/expenses/batch',
+  'GET /events/:eventId/expenses',
+  'GET /events/:eventId/expenses/:id',
+  'PATCH /events/:eventId/expenses/:id',
+  'DELETE /events/:eventId/expenses/:id',
+  'GET /events/:eventId/installments',
+  'GET /events/:eventId/expenses/:expenseId/installments',
+  'GET /events/:eventId/expenses/:expenseId/installments/:id',
+  'POST /events/:eventId/expenses/:expenseId/installments',
+  'PATCH /events/:eventId/expenses/:expenseId/installments/:id',
+  'DELETE /events/:eventId/expenses/:expenseId/installments/:id',
+  'GET /events/:eventId/planning/summary',
+  'POST /events/:eventId/planning/ai/expense-suggestions',
+  'POST /events/:eventId/planning/ai/review',
+];
+
+/**
+ * Como `ORGANIZER_WRITE_ROUTES`, mas basta `read`: membro só leitura também
+ * passa (GOL-290). Despesas ficam fora por serem dado financeiro.
+ */
+const ORGANIZER_READ_ROUTES = [
+  'GET /events/:eventId/tasks',
+  'GET /events/:eventId/tasks/:id',
 ];
 
 /**
@@ -125,6 +158,7 @@ const ORGANIZER_WRITE_ROUTES = [
 const ORGANIZER_MANAGE_ROUTES = [
   'DELETE /events/:id',
   'PATCH /organizations/:id',
+  'PATCH /organizations/:id/photo',
   'POST /organizations/:orgId/users',
   'GET /organizations/:orgId/users',
   'PATCH /organizations/:orgId/users/:userId',
@@ -132,6 +166,7 @@ const ORGANIZER_MANAGE_ROUTES = [
 ];
 
 const ORGANIZER_ROUTES = [
+  ...ORGANIZER_READ_ROUTES,
   ...ORGANIZER_WRITE_ROUTES,
   ...ORGANIZER_MANAGE_ROUTES,
 ];
@@ -148,7 +183,7 @@ const isResourceScoped = (route: { template: string }) =>
 
 /**
  * ADMIN ou membro aceito de qualquer organização (`@OrganizerOnly`, GOL-202):
- * catálogo compartilhado de fornecedores e rascunho de evento com IA (GOL-263).
+ * catálogo compartilhado de fornecedores e assistente de criação de evento com IA (GOL-291).
  */
 const ORGANIZER_ONLY_ROUTES = [
   'POST /suppliers',
@@ -158,7 +193,7 @@ const ORGANIZER_ONLY_ROUTES = [
   'DELETE /suppliers/:id',
   'POST /suppliers/:id/reviews',
   'GET /suppliers/:id/reviews',
-  'POST /events/ai-draft',
+  'POST /events/ai-assistant/turn',
 ];
 
 /** Rotas de pedido que ganham proteção com checagem de dono na GOL-103. */
@@ -406,6 +441,51 @@ describe('Proteção de rotas (GOL-114)', () => {
   });
 
   it.each([
+    'GET /events/:eventId/tasks',
+    'POST /events/:eventId/tasks',
+    'GET /events/:eventId/expenses',
+    'POST /events/:eventId/expenses',
+  ])('%s não é mais só ADMIN (GOL-290)', (label) => {
+    expect(protectedRoutes.map((r) => r.label)).not.toContain(label);
+    expect(organizerRoutes.map((r) => r.label)).toContain(label);
+  });
+
+  it('GET /events/:eventId/planning/summary exige write como as despesas (GOL-297)', () => {
+    const label = 'GET /events/:eventId/planning/summary';
+    expect(organizerRoutes.map((r) => r.label)).toContain(label);
+    expect(ORGANIZER_WRITE_ROUTES).toContain(label);
+    expect(ORGANIZER_READ_ROUTES).not.toContain(label);
+  });
+
+  it('POST /events/:eventId/expenses/batch exige write como as despesas (GOL-305)', () => {
+    const label = 'POST /events/:eventId/expenses/batch';
+    expect(organizerRoutes.map((r) => r.label)).toContain(label);
+    expect(ORGANIZER_WRITE_ROUTES).toContain(label);
+    expect(ORGANIZER_READ_ROUTES).not.toContain(label);
+  });
+
+  it.each([
+    'POST /events/:eventId/planning/ai/expense-suggestions',
+    'POST /events/:eventId/planning/ai/review',
+  ])('%s exige write como o planejamento (GOL-304, GOL-307)', (label) => {
+    expect(organizerRoutes.map((r) => r.label)).toContain(label);
+    expect(ORGANIZER_WRITE_ROUTES).toContain(label);
+    expect(ORGANIZER_READ_ROUTES).not.toContain(label);
+  });
+
+  it.each([
+    'GET /events/:eventId/installments',
+    'GET /events/:eventId/expenses/:expenseId/installments',
+    'POST /events/:eventId/expenses/:expenseId/installments',
+    'PATCH /events/:eventId/expenses/:expenseId/installments/:id',
+    'DELETE /events/:eventId/expenses/:expenseId/installments/:id',
+  ])('%s exige write como as despesas (GOL-300)', (label) => {
+    expect(organizerRoutes.map((r) => r.label)).toContain(label);
+    expect(ORGANIZER_WRITE_ROUTES).toContain(label);
+    expect(ORGANIZER_READ_ROUTES).not.toContain(label);
+  });
+
+  it.each([
     'PATCH /orders/:orderId/payments',
     'POST /orders/:orderId/tickets',
     'PATCH /tickets/:id',
@@ -542,6 +622,7 @@ describe('Proteção de rotas (GOL-114)', () => {
       };
       const byEvent = isResourceScoped(route);
       const needsManage = ORGANIZER_MANAGE_ROUTES.includes(route.label);
+      const readOnlyAllowed = ORGANIZER_READ_ROUTES.includes(route.label);
 
       afterEach(() => {
         membership.current = undefined;
@@ -559,9 +640,16 @@ describe('Proteção de rotas (GOL-114)', () => {
         await asMember(undefined).expect(byEvent ? 404 : 403);
       });
 
-      it('403 para membro só leitura', async () => {
-        await asMember('read_only').expect(403);
-      });
+      if (readOnlyAllowed) {
+        it('2xx para membro só leitura', async () => {
+          const response = await asMember('read_only');
+          expect(response.status).toBeLessThan(300);
+        });
+      } else {
+        it('403 para membro só leitura', async () => {
+          await asMember('read_only').expect(403);
+        });
+      }
 
       if (needsManage) {
         it('403 para membro com permissão full que não é administrador', async () => {

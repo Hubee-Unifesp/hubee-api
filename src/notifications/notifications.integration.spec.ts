@@ -8,7 +8,6 @@ import { drizzle } from 'drizzle-orm/pglite';
 import request from 'supertest';
 import { DRIZZLE } from '../database/database.constants';
 import * as schema from '../database/schema';
-import { EventAiDraftService } from '../event/ai-draft/event-ai-draft.service';
 import { EventController } from '../event/event.controller';
 import { EventRepository } from '../event/event.repository';
 import { EventService } from '../event/event.service';
@@ -21,6 +20,8 @@ import { CheckoutController } from '../payment/checkout.controller';
 import { PaymentController } from '../payment/payment.controller';
 import { PaymentRepository } from '../payment/payment.repository';
 import { PaymentService } from '../payment/payment.service';
+import { PaymentGateway } from '../payment/gateway/payment-gateway';
+import { SimulatedPaymentGateway } from '../payment/gateway/simulated-payment-gateway';
 import { StorageService } from '../storage/storage.service';
 import { TicketRepository } from '../ticket/ticket.repository';
 import { TicketService } from '../ticket/ticket.service';
@@ -67,6 +68,7 @@ describe('Notificações in-app e gatilhos (GOL-268, PGlite)', () => {
         OrderService,
         PaymentRepository,
         PaymentService,
+        { provide: PaymentGateway, useClass: SimulatedPaymentGateway },
         TicketRepository,
         TicketService,
         TicketTypeRepository,
@@ -74,10 +76,6 @@ describe('Notificações in-app e gatilhos (GOL-268, PGlite)', () => {
         UsersService,
         EventRepository,
         EventService,
-        {
-          provide: EventAiDraftService,
-          useValue: { generateDraft: async () => ({}) },
-        },
         {
           provide: OrganizationService,
           useValue: { findOne: async () => ({}) },
