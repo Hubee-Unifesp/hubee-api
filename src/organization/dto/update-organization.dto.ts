@@ -1,3 +1,4 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   Equals,
   IsNotEmpty,
@@ -25,6 +26,12 @@ export class UpdateOrganizationDto {
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({
+    type: 'string',
+    nullable: true,
+    description:
+      'Só aceita null, para remover a capa. Para enviar uma capa, use PATCH /organizations/:id/photo.',
+  })
   @ValidateIf((_, value) => value !== undefined)
   @Equals(null, {
     message:
