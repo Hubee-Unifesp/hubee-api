@@ -1,4 +1,6 @@
 import { expenseGroup } from '../../database/schema';
+import { INTERVIEW_TOPICS } from './dto/planning-interview.dto';
+import { SCHEDULE_SUGGESTION_KINDS } from './dto/planning-schedule.dto';
 import {
   REVIEW_ACTION_TYPES,
   REVIEW_SEVERITIES,
@@ -6,16 +8,16 @@ import {
 
 type JsonSchema = Record<string, unknown>;
 
-const expenseSuggestionSchema: JsonSchema = {
+const interviewItemSchema: JsonSchema = {
   type: 'object',
   properties: {
     description: { type: 'string' },
     group: { type: 'string', enum: expenseGroup.enumValues },
     category: { type: 'string' },
     quantity: { type: 'number' },
-    unitPrice: { type: 'number' },
+    unitPrice: { anyOf: [{ type: 'number' }, { type: 'null' }] },
     notes: { type: 'string' },
-    reason: { type: 'string' },
+    topic: { type: 'string', enum: INTERVIEW_TOPICS },
   },
   required: [
     'description',
@@ -24,17 +26,20 @@ const expenseSuggestionSchema: JsonSchema = {
     'quantity',
     'unitPrice',
     'notes',
-    'reason',
+    'topic',
   ],
   additionalProperties: false,
 };
 
-export const EXPENSE_SUGGESTIONS_SCHEMA: JsonSchema = {
+export const PLANNING_INTERVIEW_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    suggestions: { type: 'array', items: expenseSuggestionSchema },
+    items: {
+      anyOf: [{ type: 'array', items: interviewItemSchema }, { type: 'null' }],
+    },
+    reply: { type: 'string' },
   },
-  required: ['suggestions'],
+  required: ['items', 'reply'],
   additionalProperties: false,
 };
 
@@ -66,5 +71,28 @@ export const PLANNING_REVIEW_SCHEMA: JsonSchema = {
     insights: { type: 'array', items: reviewInsightSchema },
   },
   required: ['insights'],
+  additionalProperties: false,
+};
+
+const scheduleSuggestionSchema: JsonSchema = {
+  type: 'object',
+  properties: {
+    date: { type: 'string' },
+    kind: { type: 'string', enum: SCHEDULE_SUGGESTION_KINDS },
+    title: { type: 'string' },
+    detail: { type: 'string' },
+    expenseId: { type: 'string' },
+    amount: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+  },
+  required: ['date', 'kind', 'title', 'detail', 'expenseId', 'amount'],
+  additionalProperties: false,
+};
+
+export const PLANNING_SCHEDULE_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    suggestions: { type: 'array', items: scheduleSuggestionSchema },
+  },
+  required: ['suggestions'],
   additionalProperties: false,
 };
