@@ -36,8 +36,26 @@ export class TicketTypeResponseDto {
   available: number;
 
   @Expose()
+  @ApiProperty({
+    type: Boolean,
+    description:
+      'Se o lote está à venda agora. Os lotes de cada modalidade abrem um por vez: o próximo só abre quando o anterior esgota ou encerra',
+  })
+  onSale: boolean;
+
+  @Expose()
   @ApiProperty({ enum: ticketTypeModality.enumValues })
   modality: string;
+
+  @Expose()
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    required: false,
+    description:
+      'O que o lote inclui ou exige, como benefícios do VIP ou condições da meia-entrada',
+  })
+  description: string | null;
 
   @Expose()
   @ApiProperty({

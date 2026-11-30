@@ -97,6 +97,7 @@ function makeEventDetail(overrides: Partial<Event> = {}): EventDetail {
         price: 35,
         quantity: 100,
         available: 100,
+        onSale: true,
         modality: 'inteira',
         salesStartDate: null,
         salesEndDate: null,

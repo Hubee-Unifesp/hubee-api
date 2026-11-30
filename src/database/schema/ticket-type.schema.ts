@@ -40,6 +40,7 @@ export const ticketTypes = pgTable(
     }).notNull(),
     quantity: integer('quantity').notNull().default(0),
     modality: ticketTypeModality('modality').notNull().default('inteira'),
+    description: varchar('description', { length: 500 }),
     // Janela de vendas do lote; `null` deixa o lote seguir a janela do evento.
     salesStartDate: timestamp('sales_start_date', { withTimezone: true }),
     salesEndDate: timestamp('sales_end_date', { withTimezone: true }),

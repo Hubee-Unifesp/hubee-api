@@ -58,10 +58,32 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
   const http = () => request(app.getHttpServer());
   const as = (name: string) => ({ Authorization: `Bearer ${tokens[name]}` });
 
+  let newestLotStart = Date.UTC(2000, 0, 1);
+
   async function newLot(quantity: number, price = 50) {
+    newestLotStart -= 1000;
     const [lot] = await db
       .insert(schema.ticketTypes)
-      .values({ eventId, batch: `Lote ${Math.random()}`, price, quantity })
+      .values({
+        eventId,
+        batch: `Lote ${Math.random()}`,
+        price,
+        quantity,
+        salesStartDate: new Date(newestLotStart),
+      })
+      .returning();
+    return lot.id;
+  }
+
+  async function newQueuedLot(
+    modality: 'vip' | 'meia',
+    batch: string,
+    quantity: number,
+    window: { salesStartDate?: Date; salesEndDate?: Date } = {},
+  ) {
+    const [lot] = await db
+      .insert(schema.ticketTypes)
+      .values({ eventId, batch, price: 50, quantity, modality, ...window })
       .returning();
     return lot.id;
   }
@@ -359,6 +381,53 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
         .from(schema.orderItems)
         .where(eq(schema.orderItems.ticketTypeId, lot));
       expect(items).toHaveLength(0);
+    });
+
+    it('lote só fica à venda quando o anterior da mesma modalidade esgota', async () => {
+      const first = await newQueuedLot('vip', 'VIP 1º lote', 1, {
+        salesStartDate: new Date('1990-01-01'),
+      });
+      const second = await newQueuedLot('vip', 'VIP 2º lote', 5, {
+        salesStartDate: new Date('1990-01-02'),
+      });
+
+      const onSaleOf = async () => {
+        const response = await http()
+          .get(`/events/${eventId}/ticket-types`)
+          .expect(200);
+        const byId = new Map(
+          response.body.map((lot: { id: string; onSale: boolean }) => [
+            lot.id,
+            lot.onSale,
+          ]),
+        );
+        return [byId.get(first), byId.get(second)];
+      };
+
+      expect(await onSaleOf()).toEqual([true, false]);
+      const refused = await order('ana', [
+        { ticketTypeId: second, quantity: 1 },
+      ]).expect(422);
+      expect(refused.body.message).toContain(
+        'só abrem quando o lote anterior esgotar ou encerrar',
+      );
+
+      await order('ana', [{ ticketTypeId: first, quantity: 1 }]).expect(201);
+
+      expect(await onSaleOf()).toEqual([false, true]);
+      await order('bruno', [{ ticketTypeId: second, quantity: 1 }]).expect(201);
+    });
+
+    it('lote seguinte abre quando o anterior encerra pela data, mesmo com saldo', async () => {
+      await newQueuedLot('meia', 'Meia 1º lote', 10, {
+        salesStartDate: new Date('1990-01-01'),
+        salesEndDate: new Date('1990-02-01'),
+      });
+      const next = await newQueuedLot('meia', 'Meia 2º lote', 10, {
+        salesStartDate: new Date('1990-02-01'),
+      });
+
+      await order('ana', [{ ticketTypeId: next, quantity: 1 }]).expect(201);
     });
 
     it('lote inexistente responde 404', async () => {
@@ -911,8 +980,8 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
     });
 
     it('recusa emitir lote que não pertence aos itens do pedido (422)', async () => {
-      const boughtLot = await newLot(5);
       const otherLot = await newLot(5);
+      const boughtLot = await newLot(5);
       const orderId = await paidOrder(boughtLot, 1);
 
       const response = await issue('admin', orderId, [

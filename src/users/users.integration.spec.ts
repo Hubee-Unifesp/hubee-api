@@ -257,6 +257,39 @@ describe('Users /me e controle de acesso (Postgres em memória)', () => {
         .expect(409);
     });
 
+    it('responde 409, e não 500, quando o banco recusa o CPF pela constraint única', async () => {
+      const cpf = '12345678909';
+      const excluded = await register('cpf-excluido@example.com');
+      await http()
+        .patch('/users/me')
+        .set('Authorization', `Bearer ${excluded.token}`)
+        .send({ cpf })
+        .expect(200);
+      await pg.query(
+        `UPDATE "users" SET "deleted_at" = now() WHERE "id" = $1`,
+        [excluded.id],
+      );
+      await pg.exec(`
+        DROP INDEX "users_cpf_unique";
+        ALTER TABLE "users" ADD CONSTRAINT "users_cpf_unique" UNIQUE ("cpf");
+      `);
+
+      try {
+        const { token } = await register('cpf-reaproveitado@example.com');
+        const response = await http()
+          .patch('/users/me')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ cpf, birthDate: '1990-05-20' })
+          .expect(409);
+        expect(response.body.message).toBe('E-mail ou CPF já cadastrados.');
+      } finally {
+        await pg.exec(`
+          ALTER TABLE "users" DROP CONSTRAINT "users_cpf_unique";
+          CREATE UNIQUE INDEX "users_cpf_unique" ON "users" USING btree ("cpf") WHERE "users"."deleted_at" is null;
+        `);
+      }
+    });
+
     it('recusa e-mail de outra conta ativa com 409', async () => {
       await register('email-ocupado@example.com');
       const { token } = await register('email-novo@example.com');

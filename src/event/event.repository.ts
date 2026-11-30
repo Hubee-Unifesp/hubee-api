@@ -8,11 +8,11 @@ import {
   gt,
   gte,
   ilike,
+  inArray,
   lte,
   or,
   sql,
 } from 'drizzle-orm';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { findAcceptedMembership } from '../auth/organization-membership';
 import { DRIZZLE } from '../database/database.constants';
 import type {
@@ -30,6 +30,10 @@ import {
   venues,
 } from '../database/schema';
 import { withAvailability } from '../order/order-reservation';
+import {
+  cheapestCurrentLot,
+  withSalesStatus,
+} from '../ticket-type/ticket-type-sales';
 
 export interface FindAllEventsFilters {
   search?: string;
@@ -49,37 +53,6 @@ export interface Pagination {
 }
 
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, '\\$&');
-
-const nullableNumber = (value: unknown) =>
-  value === null ? null : Number(value);
-
-const soldInBatch = sql`(
-  SELECT COUNT(*)
-  FROM ${tickets}
-  INNER JOIN ${orders} ON ${orders.id} = ${tickets.orderId}
-  WHERE ${tickets.ticketTypeId} = ${ticketTypes.id}
-    AND ${orders.status} = 'pago'
-    AND ${tickets.status} <> 'cancelado'
-)`;
-
-const cheapestTicketType = (column: AnyPgColumn) => sql`(
-  SELECT ${column}
-  FROM ${ticketTypes}
-  WHERE ${ticketTypes.eventId} = ${events.id}
-  ORDER BY
-    ${ticketTypes.quantity} > ${soldInBatch} DESC,
-    ${ticketTypes.price},
-    ${ticketTypes.createdAt},
-    ${ticketTypes.id}
-  LIMIT 1
-)`;
-
-const minPrice = sql<
-  number | null
->`${cheapestTicketType(ticketTypes.price)}`.mapWith(nullableNumber);
-const minPriceBatch = sql<
-  string | null
->`${cheapestTicketType(ticketTypes.batch)}`;
 
 /** Soma das capacidades dos lotes do evento. */
 const capacity = sql<number>`(
@@ -141,8 +114,6 @@ export class EventRepository {
           ...getTableColumns(events),
           venueName: venues.name,
           venueCity: addresses.city,
-          minPrice,
-          minPriceBatch,
           capacity,
           ticketsSold,
         })
@@ -161,11 +132,11 @@ export class EventRepository {
         .where(where),
     ]);
 
-    return { data, total };
+    return { data: await this.withMinPrice(data, executor), total };
   }
 
   async findUpcomingSummaries(executor: DbExecutor = this.db) {
-    return executor
+    const rows = await executor
       .select({
         id: events.id,
         name: events.name,
@@ -174,11 +145,10 @@ export class EventRepository {
         startDate: events.startDate,
         endDate: events.endDate,
         featured: events.featured,
+        photoUrl: events.photoUrl,
         organizerName: organizations.name,
         venueName: venues.name,
         venueCity: addresses.city,
-        minPrice,
-        minPriceBatch,
         capacity,
         ticketsSold,
       })
@@ -190,6 +160,45 @@ export class EventRepository {
         and(eq(events.status, 'published'), gt(events.endDate, new Date())),
       )
       .orderBy(asc(events.startDate));
+    return this.withMinPrice(rows, executor);
+  }
+
+  /** Preço "a partir de" de cada evento, seguindo a fila de venda dos lotes. */
+  private async withMinPrice<T extends { id: string }>(
+    rows: T[],
+    executor: DbExecutor,
+    now: Date = new Date(),
+  ): Promise<
+    (T & { minPrice: number | null; minPriceBatch: string | null })[]
+  > {
+    const lots = rows.length
+      ? await withAvailability(
+          executor,
+          await executor
+            .select()
+            .from(ticketTypes)
+            .where(
+              inArray(
+                ticketTypes.eventId,
+                rows.map((row) => row.id),
+              ),
+            )
+            .orderBy(asc(ticketTypes.createdAt)),
+          now,
+        )
+      : [];
+
+    return rows.map((row) => {
+      const cheapest = cheapestCurrentLot(
+        lots.filter((lot) => lot.eventId === row.id),
+        now,
+      );
+      return {
+        ...row,
+        minPrice: cheapest?.price ?? null,
+        minPriceBatch: cheapest?.batch ?? null,
+      };
+    });
   }
 
   /** Vínculo aceito do usuário com a organização, ou `undefined`. */
@@ -207,6 +216,7 @@ export class EventRepository {
 
   /** Detalhe público do evento, com o saldo real (`available`) de cada lote. */
   async findDetailById(id: string, executor: DbExecutor = this.db) {
+    const now = new Date();
     const event = await executor.query.events.findFirst({
       where: eq(events.id, id),
       with: {
@@ -224,7 +234,10 @@ export class EventRepository {
     if (!event) return undefined;
     return {
       ...event,
-      ticketTypes: await withAvailability(executor, event.ticketTypes),
+      ticketTypes: withSalesStatus(
+        await withAvailability(executor, event.ticketTypes, now),
+        now,
+      ),
     };
   }
 
@@ -283,6 +296,7 @@ export class EventRepository {
               price,
               quantity,
               modality,
+              description,
               salesStartDate,
               salesEndDate,
             }) => ({
@@ -291,6 +305,7 @@ export class EventRepository {
               price,
               quantity,
               modality,
+              description,
               salesStartDate,
               salesEndDate,
             }),

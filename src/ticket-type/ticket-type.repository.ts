@@ -10,6 +10,7 @@ import {
   sumCommittedByTicketType,
   withAvailability,
 } from '../order/order-reservation';
+import { withSalesStatus } from './ticket-type-sales';
 
 /**
  * Toda leitura e escrita recebe o `eventId` junto do `id`: o tipo de ingresso
@@ -21,21 +22,27 @@ export class TicketTypeRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDatabase) {}
 
   /** Lotes do evento com o saldo real (`available`) de cada um. */
-  async findAll(eventId: string, executor: DbExecutor = this.db) {
+  findAll(eventId: string, executor: DbExecutor = this.db) {
+    return this.findAllWithSalesStatus([eventId], executor);
+  }
+
+  async findAllWithSalesStatus(
+    eventIds: string[],
+    executor: DbExecutor = this.db,
+    now: Date = new Date(),
+  ) {
     const rows = await executor
       .select()
       .from(ticketTypes)
-      .where(eq(ticketTypes.eventId, eventId))
+      .where(inArray(ticketTypes.eventId, eventIds))
       .orderBy(asc(ticketTypes.createdAt));
-    return withAvailability(executor, rows);
-  }
-
-  /** Acrescenta o saldo real (`available`) a lotes já carregados. */
-  withAvailability<T extends { id: string; quantity: number }>(
-    rows: T[],
-    executor: DbExecutor = this.db,
-  ) {
-    return withAvailability(executor, rows);
+    const lots = await withAvailability(executor, rows, now);
+    return eventIds.flatMap((eventId) =>
+      withSalesStatus(
+        lots.filter((lot) => lot.eventId === eventId),
+        now,
+      ),
+    );
   }
 
   async findById(eventId: string, id: string, executor: DbExecutor = this.db) {

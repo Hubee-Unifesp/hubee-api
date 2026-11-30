@@ -23,12 +23,17 @@ function makeTicketType(overrides: Partial<TicketTypeRow> = {}): TicketTypeRow {
     price: 100,
     quantity: 100,
     modality: 'inteira',
+    description: null,
     salesStartDate: null,
     salesEndDate: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
   };
+}
+
+function withStatus(row: TicketTypeRow, onSale = true) {
+  return { ...row, available: row.quantity - 30, onSale };
 }
 
 function makeEvent(overrides: Partial<Event> = {}): Event {
@@ -66,7 +71,9 @@ describe('TicketTypeService', () => {
       TicketTypeRepository['hasLinkedTicketsOrOrders']
     >;
     countCommitted: jest.Mock<TicketTypeRepository['countCommitted']>;
-    withAvailability: jest.Mock<TicketTypeRepository['withAvailability']>;
+    findAllWithSalesStatus: jest.Mock<
+      TicketTypeRepository['findAllWithSalesStatus']
+    >;
   };
   let eventService: {
     findOne: jest.Mock<EventService['findOne']>;
@@ -75,7 +82,9 @@ describe('TicketTypeService', () => {
 
   beforeEach(async () => {
     ticketTypeRepository = {
-      findAll: jest.fn<TicketTypeRepository['findAll']>(),
+      findAll: jest.fn<TicketTypeRepository['findAll']>(async () => [
+        withStatus(makeTicketType()),
+      ]),
       findById: jest.fn<TicketTypeRepository['findById']>(),
       create: jest.fn<TicketTypeRepository['create']>(),
       update: jest.fn<TicketTypeRepository['update']>(),
@@ -83,11 +92,8 @@ describe('TicketTypeService', () => {
       hasLinkedTicketsOrOrders:
         jest.fn<TicketTypeRepository['hasLinkedTicketsOrOrders']>(),
       countCommitted: jest.fn<TicketTypeRepository['countCommitted']>(),
-      // Simula 30 vagas comprometidas em cada lote.
-      withAvailability: jest.fn<TicketTypeRepository['withAvailability']>(
-        async (rows) =>
-          rows.map((row) => ({ ...row, available: row.quantity - 30 })),
-      ),
+      findAllWithSalesStatus:
+        jest.fn<TicketTypeRepository['findAllWithSalesStatus']>(),
     };
     eventService = {
       findOne: jest.fn<EventService['findOne']>(),
@@ -107,7 +113,7 @@ describe('TicketTypeService', () => {
 
   describe('findAll()', () => {
     it('repassa o evento e viewer para findVisible e chama o repositório', async () => {
-      const rows = [{ ...makeTicketType(), available: 60 }];
+      const rows = [withStatus(makeTicketType())];
       const viewer: AuthenticatedUser = {
         id: 'u-1',
         email: 'user@example.com',
@@ -180,25 +186,23 @@ describe('TicketTypeService', () => {
         email: 'admin@example.com',
         role: 'ADMIN',
       };
+      const next = makeTicketType({ id: 'ticket-type-2', batch: '2º Lote' });
       eventService.findVisible.mockResolvedValue(makeEvent() as never);
-      ticketTypeRepository.findById.mockResolvedValue(ticketType);
+      ticketTypeRepository.findAll.mockResolvedValue([
+        withStatus(ticketType),
+        withStatus(next, false),
+      ]);
 
       await expect(
-        service.findVisible('event-1', 'ticket-type-1', viewer),
-      ).resolves.toEqual({ ...ticketType, available: 70 });
-      expect(ticketTypeRepository.withAvailability).toHaveBeenCalledWith([
-        ticketType,
-      ]);
+        service.findVisible('event-1', 'ticket-type-2', viewer),
+      ).resolves.toEqual(withStatus(next, false));
       expect(eventService.findVisible).toHaveBeenCalledWith('event-1', viewer);
-      expect(ticketTypeRepository.findById).toHaveBeenCalledWith(
-        'event-1',
-        'ticket-type-1',
-      );
+      expect(ticketTypeRepository.findAll).toHaveBeenCalledWith('event-1');
     });
 
     it('lança NotFound quando o tipo de ingresso não existe no evento', async () => {
       eventService.findVisible.mockResolvedValue(makeEvent() as never);
-      ticketTypeRepository.findById.mockResolvedValue(undefined);
+      ticketTypeRepository.findAll.mockResolvedValue([]);
 
       await expect(
         service.findVisible('event-1', 'ticket-type-1'),
@@ -213,7 +217,27 @@ describe('TicketTypeService', () => {
       await expect(
         service.findVisible('event-1', 'ticket-type-1'),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(ticketTypeRepository.findById).not.toHaveBeenCalled();
+      expect(ticketTypeRepository.findAll).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findOnSaleIds()', () => {
+    it('devolve só os lotes atuais de cada fila', async () => {
+      const executor = {} as never;
+      const now = new Date('2026-06-01T00:00:00Z');
+      ticketTypeRepository.findAllWithSalesStatus.mockResolvedValue([
+        withStatus(makeTicketType({ id: 'lote-1' })),
+        withStatus(makeTicketType({ id: 'lote-2' }), false),
+      ]);
+
+      await expect(
+        service.findOnSaleIds(['event-1'], executor, now),
+      ).resolves.toEqual(new Set(['lote-1']));
+      expect(ticketTypeRepository.findAllWithSalesStatus).toHaveBeenCalledWith(
+        ['event-1'],
+        executor,
+        now,
+      );
     });
   });
 
@@ -223,6 +247,9 @@ describe('TicketTypeService', () => {
       const created = makeTicketType(dto);
       eventService.findOne.mockResolvedValue(makeEvent());
       ticketTypeRepository.create.mockResolvedValue(created);
+      ticketTypeRepository.findAll.mockResolvedValue([
+        { ...created, available: 100, onSale: true },
+      ]);
 
       const result = await service.create('event-1', dto);
 
@@ -231,8 +258,7 @@ describe('TicketTypeService', () => {
         ...dto,
         eventId: 'event-1',
       });
-      // Lote novo: nada vendido nem reservado, saldo = capacidade.
-      expect(result).toEqual({ ...created, available: 100 });
+      expect(result).toEqual({ ...created, available: 100, onSale: true });
     });
 
     it('lança NotFound quando o evento não existe', async () => {
@@ -259,6 +285,7 @@ describe('TicketTypeService', () => {
       ticketTypeRepository.findById.mockResolvedValue(makeTicketType());
       ticketTypeRepository.countCommitted.mockResolvedValue(50);
       ticketTypeRepository.update.mockResolvedValue(updated);
+      ticketTypeRepository.findAll.mockResolvedValue([withStatus(updated)]);
 
       const result = await service.update('event-1', 'ticket-type-1', dto);
 
@@ -275,7 +302,7 @@ describe('TicketTypeService', () => {
         'ticket-type-1',
         dto,
       );
-      expect(result).toEqual({ ...updated, available: updated.quantity - 30 });
+      expect(result).toEqual(withStatus(updated));
     });
 
     it('lança UnprocessableEntityException quando a quantidade é menor do que a já vendida/reservada', async () => {
@@ -298,6 +325,7 @@ describe('TicketTypeService', () => {
       eventService.findOne.mockResolvedValue(makeEvent());
       ticketTypeRepository.findById.mockResolvedValue(makeTicketType());
       ticketTypeRepository.update.mockResolvedValue(updated);
+      ticketTypeRepository.findAll.mockResolvedValue([withStatus(updated)]);
 
       const result = await service.update('event-1', 'ticket-type-1', dto);
 
@@ -307,7 +335,7 @@ describe('TicketTypeService', () => {
         'ticket-type-1',
         dto,
       );
-      expect(result).toEqual({ ...updated, available: updated.quantity - 30 });
+      expect(result).toEqual(withStatus(updated));
     });
 
     it('lança NotFound quando o tipo de ingresso não existe', async () => {
