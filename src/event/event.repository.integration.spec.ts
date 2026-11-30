@@ -238,6 +238,7 @@ describe('EventRepository (banco em memória)', () => {
         category: 'festas',
         featured: true,
         organizerName: 'Produtora Teste',
+        photoUrl: null,
         venueName: 'Espaço Teste',
         venueCity: 'São Paulo',
         minPrice: 0,

@@ -20,6 +20,16 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import * as bcrypt from 'bcrypt';
 import { DRIZZLE } from '../database/database.constants';
 import { findUserOrganizations } from '../auth/organization-membership';
+import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../common/database/pg-error';
+
+const DUPLICATE_USER_MESSAGE = 'E-mail ou CPF já cadastrados.';
+
+function rethrowAsConflict(error: unknown): never {
+  if (pgErrorCode(error) === PG_UNIQUE_VIOLATION) {
+    throw new ConflictException(DUPLICATE_USER_MESSAGE);
+  }
+  throw error;
+}
 
 @Injectable()
 export class UsersService {
@@ -40,7 +50,7 @@ export class UsersService {
       );
 
     if (existingUser.length > 0) {
-      throw new ConflictException('E-mail ou CPF já cadastrados.');
+      throw new ConflictException(DUPLICATE_USER_MESSAGE);
     }
 
     const hashedPassword = await bcrypt.hash(data.password, 10);
@@ -55,7 +65,8 @@ export class UsersService {
           ? new Date(data.birthDate).toISOString().split('T')[0]
           : undefined,
       })
-      .returning();
+      .returning()
+      .catch(rethrowAsConflict);
 
     return newUser;
   }
@@ -128,7 +139,7 @@ export class UsersService {
         );
 
       if (conflictingUser.length > 0) {
-        throw new ConflictException('E-mail ou CPF já cadastrados.');
+        throw new ConflictException(DUPLICATE_USER_MESSAGE);
       }
     }
 
@@ -146,7 +157,8 @@ export class UsersService {
       .update(users)
       .set(updateData)
       .where(eq(users.id, id))
-      .returning();
+      .returning()
+      .catch(rethrowAsConflict);
 
     return updatedUser;
   }

@@ -10,19 +10,43 @@ import { expenseGroup, type ExpenseGroup } from '../../database/schema';
 import { MAX_EXPENSE_AMOUNT } from '../../expenses/dto/create-expense.dto';
 import { PlanningRepository } from '../planning.repository';
 import {
-  ExpenseSuggestionsResponseDto,
-  type ExpenseSuggestionDto,
-} from './dto/expense-suggestions.dto';
+  INTERVIEW_MAX_ITEMS,
+  INTERVIEW_REPLY_MAX_LENGTH,
+  INTERVIEW_TOPICS,
+  PlanningInterviewTurnResponseDto,
+  type InterviewDraftDto,
+  type InterviewItemDto,
+  type InterviewTopic,
+  type PlanningInterviewTurnDto,
+} from './dto/planning-interview.dto';
 import {
-  buildExpenseSuggestionsPrompt,
+  buildPlanningInterviewPrompt,
   eventCategories,
-  EXPENSE_SUGGESTIONS_SYSTEM_PROMPT,
   normalizeText,
+  PLANNING_INTERVIEW_SYSTEM_PROMPT,
 } from './planning-ai.prompt';
 import {
-  EXPENSE_SUGGESTIONS_SCHEMA,
+  PLANNING_INTERVIEW_SCHEMA,
   PLANNING_REVIEW_SCHEMA,
+  PLANNING_SCHEDULE_SCHEMA,
 } from './planning-ai.schema';
+import {
+  PlanningScheduleResponseDto,
+  SCHEDULE_SUGGESTION_KINDS,
+  type ScheduleSuggestionDto,
+  type ScheduleSuggestionKind,
+} from './dto/planning-schedule.dto';
+import {
+  buildPlanningSchedulePrompt,
+  PLANNING_SCHEDULE_MAX_SUGGESTIONS,
+  PLANNING_SCHEDULE_SYSTEM_PROMPT,
+} from './planning-schedule.prompt';
+import {
+  emptyInterviewDraft,
+  findRegisteredMatch,
+  nextInterviewQuestion,
+  questionText,
+} from './planning-interview.topics';
 import {
   PlanningReviewResponseDto,
   REVIEW_ACTION_TYPES,
@@ -42,13 +66,14 @@ import {
   PLANNING_REVIEW_SYSTEM_PROMPT,
 } from './planning-review.prompt';
 
-export const MAX_EXPENSE_SUGGESTIONS = 30;
-
 const INVALID_REVIEW_MESSAGE =
   'Não foi possível analisar o planejamento com IA. Tente novamente em instantes.';
 
-const INVALID_SUGGESTIONS_MESSAGE =
-  'Não foi possível gerar sugestões com IA. Tente novamente em instantes.';
+const INVALID_INTERVIEW_MESSAGE =
+  'Não foi possível entender a resposta com IA. Tente novamente em instantes.';
+
+const OPENING_QUESTION =
+  'Conte como vai ser o evento e o que você já sabe que vai gastar.';
 
 type PlainObject = Record<string, unknown>;
 
@@ -67,19 +92,34 @@ function money(value: unknown): number | null {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export interface InterviewPatch {
+  items: InterviewItemDto[] | null;
+  reply: string | null;
+  alreadyRegistered: string[];
+}
+
 /**
- * Valida a saída da IA: descarta itens com grupo fora do enum, descrição ou
- * categoria vazia, quantidade ou valor negativos (ou total acima do limite da
- * despesa) e itens que repetem uma despesa cadastrada ou outra sugestão.
- * Categorias iguais às já usadas no evento ganham a grafia do evento.
+ * Valida a saída da IA na entrevista: descarta itens com grupo ou tema
+ * desconhecido, descrição ou categoria vazia, quantidade não positiva, valor
+ * negativo ou total acima do limite, e itens repetidos. Item que corresponde a
+ * uma despesa já cadastrada, mesmo com outro nome ("Som" e "Som e luz"), sai da
+ * lista e volta em `alreadyRegistered` para a resposta avisar o organizador.
+ * Valor ausente fica null: o item entra no orçamento a cotar.
  */
-export function sanitizeExpenseSuggestions(
+export function sanitizeInterviewPatch(
   raw: unknown,
   existing: { description: string; category: string }[],
-): { suggestions: ExpenseSuggestionDto[]; dropped: number } {
-  const items = isPlainObject(raw) ? raw.suggestions : undefined;
-  if (!Array.isArray(items)) {
-    throw new ServiceUnavailableException(INVALID_SUGGESTIONS_MESSAGE);
+  fallbackTopic: InterviewTopic,
+): { patch: InterviewPatch; dropped: number } {
+  if (!isPlainObject(raw)) {
+    throw new ServiceUnavailableException(INVALID_INTERVIEW_MESSAGE);
+  }
+  const reply = text(raw.reply, INTERVIEW_REPLY_MAX_LENGTH);
+  if (raw.items === null || raw.items === undefined) {
+    return { patch: { items: null, reply, alreadyRegistered: [] }, dropped: 0 };
+  }
+  if (!Array.isArray(raw.items)) {
+    throw new ServiceUnavailableException(INVALID_INTERVIEW_MESSAGE);
   }
 
   const categoryByKey = new Map(
@@ -88,46 +128,74 @@ export function sanitizeExpenseSuggestions(
       category,
     ]),
   );
-  const seen = new Set(
-    existing.map((expense) => normalizeText(expense.description)),
-  );
-  const suggestions: ExpenseSuggestionDto[] = [];
+  const seen = new Set<string>();
+  const alreadyRegistered = new Set<string>();
+  const items: InterviewItemDto[] = [];
   let dropped = 0;
 
-  for (const item of items) {
-    const suggestion = isPlainObject(item) ? toSuggestion(item) : null;
-    const key = suggestion ? normalizeText(suggestion.description) : '';
-    if (!suggestion || !key || seen.has(key)) {
+  for (const entry of raw.items) {
+    const item = isPlainObject(entry)
+      ? toInterviewItem(entry, fallbackTopic)
+      : null;
+    const key = item ? normalizeText(item.description) : '';
+    if (!item || !key || seen.has(key) || items.length >= INTERVIEW_MAX_ITEMS) {
       dropped += 1;
       continue;
     }
-    if (suggestions.length >= MAX_EXPENSE_SUGGESTIONS) {
+    const registered = findRegisteredMatch(item.description, existing);
+    if (registered) {
+      alreadyRegistered.add(registered.description);
       dropped += 1;
       continue;
     }
     seen.add(key);
-    suggestion.category =
-      categoryByKey.get(normalizeText(suggestion.category)) ??
-      suggestion.category;
-    suggestions.push(suggestion);
+    item.category =
+      categoryByKey.get(normalizeText(item.category)) ?? item.category;
+    items.push(item);
   }
 
-  return { suggestions, dropped };
+  return {
+    patch: { items, reply, alreadyRegistered: [...alreadyRegistered] },
+    dropped,
+  };
 }
 
-function toSuggestion(item: PlainObject): ExpenseSuggestionDto | null {
+export function registeredNotice(
+  descriptions: readonly string[],
+): string | null {
+  if (descriptions.length === 0) return null;
+  const list =
+    descriptions.length === 1
+      ? descriptions[0]
+      : `${descriptions.slice(0, -1).join(', ')} e ${descriptions.at(-1)}`;
+  return descriptions.length === 1
+    ? `${list} já está no orçamento, então não anotei de novo.`
+    : `${list} já estão no orçamento, então não anotei de novo.`;
+}
+
+function toInterviewItem(
+  item: PlainObject,
+  fallbackTopic: InterviewTopic,
+): InterviewItemDto | null {
   const description = text(item.description, 500);
   const category = text(item.category, 100);
   const group = expenseGroup.enumValues.includes(item.group as ExpenseGroup)
     ? (item.group as ExpenseGroup)
     : null;
   const quantity = money(item.quantity);
-  const unitPrice = money(item.unitPrice);
+  const unitPrice = item.unitPrice === null ? null : money(item.unitPrice);
+  const topic = INTERVIEW_TOPICS.includes(item.topic as InterviewTopic)
+    ? (item.topic as InterviewTopic)
+    : fallbackTopic;
 
   if (!description || !category || !group) return null;
   if (quantity === null || quantity <= 0) return null;
-  if (unitPrice === null || unitPrice < 0) return null;
-  if (quantity * unitPrice > MAX_EXPENSE_AMOUNT) return null;
+  if (item.unitPrice !== null && (unitPrice === null || unitPrice < 0)) {
+    return null;
+  }
+  if (unitPrice !== null && quantity * unitPrice > MAX_EXPENSE_AMOUNT) {
+    return null;
+  }
 
   return {
     description,
@@ -136,8 +204,105 @@ function toSuggestion(item: PlainObject): ExpenseSuggestionDto | null {
     quantity,
     unitPrice,
     notes: text(item.notes, 1000),
-    reason: text(item.reason, 300) ?? '',
+    topic,
   };
+}
+
+function cloneInterviewDraft(draft: InterviewDraftDto): InterviewDraftDto {
+  return {
+    items: draft.items.map((item) => ({ ...item })),
+    answered: [...draft.answered],
+  };
+}
+
+const INVALID_SCHEDULE_MESSAGE =
+  'Não foi possível sugerir datas com IA. Tente novamente em instantes.';
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function localDay(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function isRealDay(value: string): boolean {
+  if (!DATE_ONLY.test(value)) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
+}
+
+export interface ScheduleExpenseLimit {
+  id: string;
+  remaining: number;
+  paid: boolean;
+}
+
+/**
+ * Valida a saída da IA no calendário: a data precisa ser um dia real entre hoje
+ * e o início do evento; a despesa precisa ser do evento; pagamento não vale
+ * para despesa paga e não passa do valor que ainda não tem parcela. Descarta
+ * repetições de data, tipo e despesa e limita a quantidade.
+ */
+export function sanitizeScheduleSuggestions(
+  raw: unknown,
+  limits: ScheduleExpenseLimit[],
+  range: { from: string; to: string },
+): ScheduleSuggestionDto[] {
+  const items = isPlainObject(raw) ? raw.suggestions : undefined;
+  if (!Array.isArray(items)) {
+    throw new ServiceUnavailableException(INVALID_SCHEDULE_MESSAGE);
+  }
+  const byId = new Map(limits.map((limit) => [limit.id, limit]));
+  const seen = new Set<string>();
+  const suggestions: ScheduleSuggestionDto[] = [];
+
+  for (const item of items) {
+    if (!isPlainObject(item)) continue;
+    const date = typeof item.date === 'string' ? item.date.trim() : '';
+    const kind = SCHEDULE_SUGGESTION_KINDS.includes(
+      item.kind as ScheduleSuggestionKind,
+    )
+      ? (item.kind as ScheduleSuggestionKind)
+      : null;
+    const title = text(item.title, 120);
+    const detail = text(item.detail, 400) ?? '';
+    const rawId =
+      typeof item.expenseId === 'string' ? item.expenseId.trim() : '';
+    const expense = rawId ? byId.get(rawId) : undefined;
+
+    if (!kind || !title || !isRealDay(date)) continue;
+    if (date < range.from || date > range.to) continue;
+    if (rawId && !expense) continue;
+
+    let amount: number | null = null;
+    if (kind === 'pay') {
+      if (!expense || expense.paid || expense.remaining <= 0) continue;
+      const value = money(item.amount);
+      amount =
+        value !== null && value > 0
+          ? Math.min(value, expense.remaining)
+          : expense.remaining;
+    }
+
+    const key = `${date}:${kind}:${expense?.id ?? title.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    suggestions.push({
+      date,
+      kind,
+      title,
+      detail,
+      expenseId: expense?.id ?? null,
+      amount,
+    });
+    if (suggestions.length >= PLANNING_SCHEDULE_MAX_SUGGESTIONS) break;
+  }
+
+  return suggestions.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 const SEVERITY_ORDER: Record<ReviewSeverity, number> = {
@@ -232,43 +397,149 @@ export class PlanningAiService {
     private readonly planningRepository: PlanningRepository,
   ) {}
 
-  async suggestExpenses(
+  async interviewTurn(
     eventId: string,
-    notes?: string,
-  ): Promise<ExpenseSuggestionsResponseDto> {
+    dto: PlanningInterviewTurnDto,
+  ): Promise<PlanningInterviewTurnResponseDto> {
     const event = await this.planningRepository.findAiEventContext(eventId);
     if (!event) {
       throw new NotFoundException(`Evento ${eventId} não encontrado`);
     }
-    const [lots, expenses] = await Promise.all([
-      this.planningRepository.findLots(eventId),
-      this.planningRepository.findExpenseItems(eventId),
+    const draft = cloneInterviewDraft(dto.draft ?? emptyInterviewDraft());
+    const topic = dto.topic;
+    let reply: string | null = null;
+    const expenses = await this.planningRepository.findExpenseItems(eventId);
+
+    if (dto.skip) {
+      if (topic && !draft.answered.includes(topic)) draft.answered.push(topic);
+    } else {
+      const lots = await this.planningRepository.findLots(eventId);
+      const fallbackTopic = topic ?? 'other';
+      const raw = await this.ai.generateStructured({
+        system: PLANNING_INTERVIEW_SYSTEM_PROMPT,
+        prompt: buildPlanningInterviewPrompt(
+          {
+            event,
+            lots,
+            expenses,
+            items: draft.items,
+            question: topic
+              ? questionText(draft, topic, expenses)
+              : OPENING_QUESTION,
+            answer: dto.answer ?? '',
+          },
+          topic ?? 'abertura',
+        ),
+        schema: PLANNING_INTERVIEW_SCHEMA,
+        maxTokens: 6000,
+        feature: 'planning-interview',
+      });
+
+      let result: ReturnType<typeof sanitizeInterviewPatch>;
+      try {
+        result = sanitizeInterviewPatch(raw, expenses, fallbackTopic);
+      } catch (error) {
+        this.logger.error(
+          'Resposta da IA da entrevista de planejamento inválida',
+        );
+        throw error;
+      }
+      if (result.dropped > 0) {
+        this.logger.warn(
+          `Itens descartados da resposta da IA na entrevista: ${result.dropped}`,
+        );
+      }
+      if (result.patch.items) draft.items = result.patch.items;
+      reply =
+        [result.patch.reply, registeredNotice(result.patch.alreadyRegistered)]
+          .filter(Boolean)
+          .join(' ') || null;
+      if (topic && !draft.answered.includes(topic)) draft.answered.push(topic);
+    }
+
+    const question = nextInterviewQuestion(draft, expenses);
+    return toResponse(PlanningInterviewTurnResponseDto, {
+      draft,
+      reply,
+      question,
+      done: question === null,
+    });
+  }
+
+  async suggestSchedule(
+    eventId: string,
+    now: Date = new Date(),
+  ): Promise<PlanningScheduleResponseDto> {
+    const event = await this.planningRepository.findAiEventContext(eventId);
+    if (!event) {
+      throw new NotFoundException(`Evento ${eventId} não encontrado`);
+    }
+    const [expenses, installments] = await Promise.all([
+      this.planningRepository.findReviewExpenses(eventId),
+      this.planningRepository.findReviewInstallments(eventId),
     ]);
 
-    const raw = await this.ai.generateStructured({
-      system: EXPENSE_SUGGESTIONS_SYSTEM_PROMPT,
-      prompt: buildExpenseSuggestionsPrompt({ event, lots, expenses, notes }),
-      schema: EXPENSE_SUGGESTIONS_SCHEMA,
-      maxTokens: 6000,
-      feature: 'planning-expense-suggestions',
-    });
-
-    let result: ReturnType<typeof sanitizeExpenseSuggestions>;
-    try {
-      result = sanitizeExpenseSuggestions(raw, expenses);
-    } catch (error) {
-      this.logger.error('Resposta da IA de sugestão de despesas inválida');
-      throw error;
+    const today = localDay(now);
+    const eventDay = localDay(event.startDate);
+    if (eventDay < today || expenses.length === 0) {
+      return toResponse(PlanningScheduleResponseDto, { suggestions: [] });
     }
-    if (result.dropped > 0) {
-      this.logger.warn(
-        `Sugestões de despesas descartadas da resposta da IA: ${result.dropped}`,
+
+    const scheduledByExpense = new Map<string, number>();
+    for (const installment of installments) {
+      if (installment.status === 'cancelado') continue;
+      scheduledByExpense.set(
+        installment.expenseId,
+        (scheduledByExpense.get(installment.expenseId) ?? 0) +
+          installment.amount,
       );
     }
+    const active = expenses.filter(
+      (expense) => expense.paymentStatus !== 'cancelado',
+    );
 
-    return toResponse(ExpenseSuggestionsResponseDto, {
-      suggestions: result.suggestions,
+    const raw = await this.ai.generateStructured({
+      system: PLANNING_SCHEDULE_SYSTEM_PROMPT,
+      prompt: buildPlanningSchedulePrompt({
+        event,
+        today,
+        expenses: active.map((expense) => ({
+          id: expense.id,
+          description: expense.description,
+          category: expense.category,
+          amount: expense.amount,
+          quoted: expense.quoted,
+          paymentStatus: expense.paymentStatus,
+          scheduled: scheduledByExpense.get(expense.id) ?? 0,
+        })),
+        installments,
+      }),
+      schema: PLANNING_SCHEDULE_SCHEMA,
+      maxTokens: 3000,
+      feature: 'planning-schedule',
     });
+
+    let suggestions: ScheduleSuggestionDto[];
+    try {
+      suggestions = sanitizeScheduleSuggestions(
+        raw,
+        active.map((expense) => ({
+          id: expense.id,
+          remaining:
+            Math.round(
+              (expense.amount - (scheduledByExpense.get(expense.id) ?? 0)) *
+                100,
+            ) / 100,
+          paid: expense.paymentStatus === 'pago',
+        })),
+        { from: today, to: eventDay },
+      );
+    } catch (error) {
+      this.logger.error('Resposta da IA de sugestão de datas inválida');
+      throw error;
+    }
+
+    return toResponse(PlanningScheduleResponseDto, { suggestions });
   }
 
   async reviewPlanning(

@@ -99,6 +99,20 @@
       "when": 1795722512621,
       "tag": "0013_expense_installments",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795880555510,
+      "tag": "0014_users_partial_unique_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796005835304,
+      "tag": "0015_ticket_types_description",
+      "breakpoints": true
     }
   ]
 }

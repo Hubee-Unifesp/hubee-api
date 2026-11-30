@@ -131,6 +131,34 @@ describe('Migrations Drizzle (Postgres em memória)', () => {
     expect(await catalog(pg)).toEqual(expected);
   });
 
+  it('troca as constraints únicas antigas de users por índices parciais, liberando CPF e e-mail de contas excluídas', async () => {
+    const db = database();
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await pg.exec(`
+      DROP INDEX "users_email_unique";
+      DROP INDEX "users_cpf_unique";
+      ALTER TABLE "users" ADD CONSTRAINT "users_email_unique" UNIQUE ("email");
+      ALTER TABLE "users" ADD CONSTRAINT "users_cpf_unique" UNIQUE ("cpf");
+      DELETE FROM "drizzle"."__drizzle_migrations";
+    `);
+
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+
+    expect(await catalog(pg)).toEqual(expected);
+    await pg.exec(`
+      INSERT INTO "users" ("full_name", "email", "password", "cpf", "deleted_at")
+      VALUES ('Conta excluída', 'ana@hubee.com', 'hash', '52998224725', now());
+      INSERT INTO "users" ("full_name", "email", "password", "cpf")
+      VALUES ('Conta nova', 'ana@hubee.com', 'hash', '52998224725');
+    `);
+    await expect(
+      pg.exec(`
+        INSERT INTO "users" ("full_name", "email", "password", "cpf")
+        VALUES ('Outra ativa', 'outra@hubee.com', 'hash', '52998224725');
+      `),
+    ).rejects.toThrow('users_cpf_unique');
+  });
+
   it('migra um banco legado sem journal preservando os dados de usuários', async () => {
     const db = database();
     await pg.exec(migrationSql('0000_lyrical_spencer_smythe'));

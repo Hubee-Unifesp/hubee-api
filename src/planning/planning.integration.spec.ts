@@ -339,6 +339,7 @@ describe('Resumo financeiro do planejamento (GOL-297, banco em memória)', () =>
       description: 'Estrutura 5000',
       group: 'fixed',
       category: 'Estrutura',
+      amount: expect.any(Number),
     });
     expect(await repository.findExpenseItems(emptyEventOfA)).toEqual([]);
   });

@@ -340,6 +340,39 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
       .expect(400);
   });
 
+  it('grava, devolve e apaga a descrição do lote', async () => {
+    const created = await http()
+      .post(`/events/${eventOfA}/ticket-types`)
+      .set(as('organizer'))
+      .send({
+        ...newLot('VIP'),
+        modality: 'vip',
+        description: '  Área exclusiva e entrada sem fila.  ',
+      })
+      .expect(201);
+    expect(created.body.description).toBe('Área exclusiva e entrada sem fila.');
+
+    const listed = await http()
+      .get(`/events/${eventOfA}/ticket-types`)
+      .expect(200);
+    expect(
+      listed.body.find((lot: { id: string }) => lot.id === created.body.id),
+    ).toMatchObject({ description: 'Área exclusiva e entrada sem fila.' });
+
+    const cleared = await http()
+      .patch(`/events/${eventOfA}/ticket-types/${created.body.id}`)
+      .set(as('organizer'))
+      .send({ description: '   ' })
+      .expect(200);
+    expect(cleared.body.description).toBeNull();
+
+    await http()
+      .post(`/events/${eventOfA}/ticket-types`)
+      .set(as('organizer'))
+      .send({ ...newLot(), description: 'a'.repeat(501) })
+      .expect(400);
+  });
+
   it.each(['batch', 'price', 'quantity', 'modality'])(
     'PATCH com %s null responde 400',
     async (field) => {

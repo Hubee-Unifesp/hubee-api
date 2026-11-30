@@ -33,6 +33,10 @@ export class EventSummaryResponseDto {
   featured: boolean;
 
   @Expose()
+  @ApiProperty({ nullable: true })
+  photoUrl: string | null;
+
+  @Expose()
   @ApiProperty()
   organizerName: string;
 

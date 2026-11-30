@@ -28,11 +28,7 @@ export class TicketTypeService {
   /** Versão pública de findOne: rascunho sem permissão responde 404. */
   async findVisible(eventId: string, id: string, viewer?: AuthenticatedUser) {
     await this.eventService.findVisible(eventId, viewer);
-    const ticketType = await this.findTicketTypeOfEvent(eventId, id);
-    const [withAvailable] = await this.ticketTypeRepository.withAvailability([
-      ticketType,
-    ]);
-    return withAvailable;
+    return this.findWithSalesStatus(eventId, id);
   }
 
   /** Uso interno: confere se o lote pertence ao evento sem checar visibilidade de rascunho. */
@@ -49,6 +45,19 @@ export class TicketTypeService {
     return this.ticketTypeRepository.findManyForPurchase(ids, executor);
   }
 
+  async findOnSaleIds(
+    eventIds: string[],
+    executor: DbExecutor,
+    now: Date = new Date(),
+  ): Promise<Set<string>> {
+    const lots = await this.ticketTypeRepository.findAllWithSalesStatus(
+      eventIds,
+      executor,
+      now,
+    );
+    return new Set(lots.filter((lot) => lot.onSale).map((lot) => lot.id));
+  }
+
   async create(eventId: string, dto: CreateTicketTypeDto) {
     await this.findEditableEvent(eventId);
     validateSalesWindow(dto.salesStartDate, dto.salesEndDate);
@@ -56,8 +65,7 @@ export class TicketTypeService {
       ...dto,
       eventId,
     });
-    // Lote recém-criado não tem nada vendido nem reservado.
-    return { ...ticketType, available: ticketType.quantity };
+    return this.findWithSalesStatus(eventId, ticketType.id);
   }
 
   async update(eventId: string, id: string, dto: UpdateTicketTypeDto) {
@@ -79,11 +87,8 @@ export class TicketTypeService {
       }
     }
 
-    const updated = await this.ticketTypeRepository.update(eventId, id, dto);
-    const [withAvailable] = await this.ticketTypeRepository.withAvailability([
-      updated,
-    ]);
-    return withAvailable;
+    await this.ticketTypeRepository.update(eventId, id, dto);
+    return this.findWithSalesStatus(eventId, id);
   }
 
   async remove(eventId: string, id: string): Promise<void> {
@@ -124,6 +129,15 @@ export class TicketTypeService {
       );
     }
     return event;
+  }
+
+  private async findWithSalesStatus(eventId: string, id: string) {
+    const lots = await this.ticketTypeRepository.findAll(eventId);
+    const ticketType = lots.find((lot) => lot.id === id);
+    if (!ticketType) {
+      throw new NotFoundException(`Tipo de ingresso ${id} não encontrado`);
+    }
+    return ticketType;
   }
 
   private async findTicketTypeOfEvent(eventId: string, id: string) {

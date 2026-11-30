@@ -19,6 +19,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { OrderItemRepository } from './order-item.repository';
 import { isReservationExpired } from './order-reservation';
+import { isLotWindowOpen } from '../ticket-type/ticket-type-sales';
 import { FindAllOrdersFilters, OrderRepository } from './order.repository';
 import type { OrderStatus } from '../database/schema';
 
@@ -245,6 +246,13 @@ export class OrderService {
       executor,
       now,
     );
+    const onSaleIds = checkOnSale
+      ? await this.ticketTypeService.findOnSaleIds(
+          [...new Set(lots.map((lot) => lot.event.id))],
+          executor,
+          now,
+        )
+      : new Set<string>();
 
     for (const { ticketTypeId, quantity } of requested) {
       const lot = lotsById.get(ticketTypeId);
@@ -260,7 +268,7 @@ export class OrderService {
         );
       }
 
-      if (checkOnSale && !isLotOnSale(ticketType, now)) {
+      if (checkOnSale && !isLotWindowOpen(ticketType, now)) {
         throw new UnprocessableEntityException(
           `As vendas do ${label} não estão abertas`,
         );
@@ -273,6 +281,12 @@ export class OrderService {
       if (quantity > available) {
         throw new UnprocessableEntityException(
           `O ${label} tem apenas ${available} ingresso(s) disponível(is)`,
+        );
+      }
+
+      if (checkOnSale && !onSaleIds.has(ticketTypeId)) {
+        throw new UnprocessableEntityException(
+          `As vendas do ${label} só abrem quando o lote anterior esgotar ou encerrar`,
         );
       }
     }
@@ -429,16 +443,5 @@ export function isOnSale(
     event.status === 'published' &&
     (event.salesStartDate === null || event.salesStartDate <= now) &&
     event.endDate > now
-  );
-}
-
-/** A janela do lote, quando definida, restringe a do evento. */
-function isLotOnSale(
-  lot: { salesStartDate: Date | null; salesEndDate: Date | null },
-  now: Date,
-) {
-  return (
-    (!lot.salesStartDate || lot.salesStartDate <= now) &&
-    (!lot.salesEndDate || lot.salesEndDate > now)
   );
 }
