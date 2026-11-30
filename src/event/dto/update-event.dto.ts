@@ -18,11 +18,13 @@ import {
   eventAgeRating,
   eventStatus,
   MAX_EXPECTED_AUDIENCE,
+  ticketBatchMode,
 } from '../../database/schema';
 import type {
   EventAgeRating,
   EventCategory,
   EventStatus,
+  TicketBatchMode,
 } from '../../database/schema';
 
 /**
@@ -97,4 +99,11 @@ export class UpdateEventDto {
     message: `O público esperado deve ser de no máximo ${MAX_EXPECTED_AUDIENCE} pessoas.`,
   })
   expectedAudience?: number | null;
+
+  /** `dated`: os lotes viram pelas datas; `manual`: o organizador encerra cada lote. */
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(ticketBatchMode.enumValues, {
+    message: 'O modo dos lotes deve ser "dated" ou "manual".',
+  })
+  batchMode?: TicketBatchMode;
 }

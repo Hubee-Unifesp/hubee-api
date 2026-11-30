@@ -1,5 +1,5 @@
 import * as bcrypt from 'bcrypt';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, count, eq, isNull } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import * as schema from '../schema';
 import {
@@ -8,6 +8,7 @@ import {
   organizationEvents,
   organizations,
   organizationUsers,
+  ticketBatches,
   ticketTypes,
   users,
   venues,
@@ -225,8 +226,31 @@ export async function runSeed(
           );
         if (existing) continue;
 
+        const batchName =
+          seedTicketType.batch.split(' - ')[0]?.trim() || seedTicketType.batch;
+        let [batch] = await tx
+          .select({ id: ticketBatches.id })
+          .from(ticketBatches)
+          .where(
+            and(
+              eq(ticketBatches.eventId, event.id),
+              eq(ticketBatches.name, batchName),
+            ),
+          );
+        if (!batch) {
+          const [{ total }] = await tx
+            .select({ total: count() })
+            .from(ticketBatches)
+            .where(eq(ticketBatches.eventId, event.id));
+          [batch] = await tx
+            .insert(ticketBatches)
+            .values({ eventId: event.id, name: batchName, position: total + 1 })
+            .returning({ id: ticketBatches.id });
+        }
+
         await tx.insert(ticketTypes).values({
           eventId: event.id,
+          batchId: batch.id,
           ...seedTicketType,
         });
         summary.ticketTypes++;

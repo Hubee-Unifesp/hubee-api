@@ -23,6 +23,7 @@ function makeTicketType(overrides: Partial<TicketTypeRow> = {}): TicketTypeRow {
     price: 100,
     quantity: 100,
     modality: 'inteira',
+    batchId: 'batch-1',
     description: null,
     salesStartDate: null,
     salesEndDate: null,
@@ -32,8 +33,27 @@ function makeTicketType(overrides: Partial<TicketTypeRow> = {}): TicketTypeRow {
   };
 }
 
+const BATCH = {
+  id: 'batch-1',
+  eventId: 'event-1',
+  name: '1º Lote',
+  position: 1,
+  salesStartDate: null,
+  salesEndDate: null,
+  closedAt: null,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
+
 function withStatus(row: TicketTypeRow, onSale = true) {
-  return { ...row, available: row.quantity - 30, onSale };
+  return {
+    ...row,
+    available: row.quantity - 30,
+    onSale,
+    batchName: '1º Lote',
+    batchPosition: 1,
+    batchState: onSale ? ('on_sale' as const) : ('waiting' as const),
+  };
 }
 
 function makeEvent(overrides: Partial<Event> = {}): Event {
@@ -53,6 +73,7 @@ function makeEvent(overrides: Partial<Event> = {}): Event {
     photoUrl: null,
     featured: false,
     expectedAudience: null,
+    batchMode: 'dated',
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -94,6 +115,15 @@ describe('TicketTypeService', () => {
       countCommitted: jest.fn<TicketTypeRepository['countCommitted']>(),
       findAllWithSalesStatus:
         jest.fn<TicketTypeRepository['findAllWithSalesStatus']>(),
+      findBatch: jest.fn<TicketTypeRepository['findBatch']>(),
+      findBatchByName: jest.fn<TicketTypeRepository['findBatchByName']>(
+        async () => BATCH,
+      ),
+      findCategoriesOfBatch: jest.fn<
+        TicketTypeRepository['findCategoriesOfBatch']
+      >(async () => []),
+      createBatch: jest.fn<TicketTypeRepository['createBatch']>(),
+      nextBatchPosition: jest.fn<TicketTypeRepository['nextBatchPosition']>(),
     };
     eventService = {
       findOne: jest.fn<EventService['findOne']>(),
@@ -248,17 +278,84 @@ describe('TicketTypeService', () => {
       eventService.findOne.mockResolvedValue(makeEvent());
       ticketTypeRepository.create.mockResolvedValue(created);
       ticketTypeRepository.findAll.mockResolvedValue([
-        { ...created, available: 100, onSale: true },
+        { ...withStatus(created), available: 100 },
       ]);
 
       const result = await service.create('event-1', dto);
 
       expect(eventService.findOne).toHaveBeenCalledWith('event-1');
+      expect(ticketTypeRepository.findBatchByName).toHaveBeenCalledWith(
+        'event-1',
+        '1º Lote',
+      );
       expect(ticketTypeRepository.create).toHaveBeenCalledWith({
-        ...dto,
+        price: 100,
+        quantity: 100,
+        modality: 'inteira',
         eventId: 'event-1',
+        batchId: 'batch-1',
+        batch: '1º Lote',
       });
-      expect(result).toEqual({ ...created, available: 100, onSale: true });
+      expect(result).toEqual({ ...withStatus(created), available: 100 });
+    });
+
+    it('cria a categoria no lote indicado com rótulo automático', async () => {
+      eventService.findOne.mockResolvedValue(makeEvent());
+      ticketTypeRepository.findBatch.mockResolvedValue(BATCH);
+      const created = makeTicketType({
+        modality: 'meia',
+        batch: '1º Lote - Meia',
+      });
+      ticketTypeRepository.create.mockResolvedValue(created);
+      ticketTypeRepository.findAll.mockResolvedValue([withStatus(created)]);
+
+      await service.create('event-1', {
+        batchId: 'batch-1',
+        modality: 'meia',
+        price: 50,
+        quantity: 20,
+      });
+
+      expect(ticketTypeRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: 'batch-1',
+          batch: '1º Lote - Meia',
+        }),
+      );
+    });
+
+    it('recusa repetir a modalidade dentro do mesmo lote', async () => {
+      eventService.findOne.mockResolvedValue(makeEvent());
+      ticketTypeRepository.findBatch.mockResolvedValue(BATCH);
+      ticketTypeRepository.findCategoriesOfBatch.mockResolvedValue([
+        makeTicketType({ modality: 'meia' }),
+      ]);
+
+      await expect(
+        service.create('event-1', {
+          batchId: 'batch-1',
+          modality: 'meia',
+          price: 50,
+          quantity: 20,
+        }),
+      ).rejects.toThrow('O lote "1º Lote" já tem a categoria Meia.');
+      expect(ticketTypeRepository.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa adicionar categoria a lote encerrado', async () => {
+      eventService.findOne.mockResolvedValue(makeEvent());
+      ticketTypeRepository.findBatch.mockResolvedValue({
+        ...BATCH,
+        closedAt: new Date(),
+      });
+
+      await expect(
+        service.create('event-1', {
+          batchId: 'batch-1',
+          price: 50,
+          quantity: 20,
+        }),
+      ).rejects.toThrow('lote encerrado');
     });
 
     it('lança NotFound quando o evento não existe', async () => {

@@ -32,6 +32,7 @@ import { VenueService } from '../venue/venue.service';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsRepository } from './notifications.repository';
 import { NotificationsService } from './notifications.service';
+import { insertTicketTypes } from '../ticket-type/ticket-batch.testing';
 
 describe('Notificações in-app e gatilhos (GOL-268, PGlite)', () => {
   let app: INestApplication;
@@ -202,16 +203,13 @@ describe('Notificações in-app e gatilhos (GOL-268, PGlite)', () => {
       .returning();
     eventId = event.id;
 
-    const [ticketType] = await db
-      .insert(schema.ticketTypes)
-      .values({
-        eventId: event.id,
-        batch: 'Lote Promocional',
-        price: 50,
-        quantity: 2,
-        modality: 'inteira',
-      })
-      .returning();
+    const [ticketType] = await insertTicketTypes(db, {
+      eventId: event.id,
+      batch: 'Lote Promocional',
+      price: 50,
+      quantity: 2,
+      modality: 'inteira',
+    });
     ticketTypeId = ticketType.id;
   });
 

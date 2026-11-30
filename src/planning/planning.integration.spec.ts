@@ -18,6 +18,7 @@ import { VenueService } from '../venue/venue.service';
 import { PlanningController } from './planning.controller';
 import { PlanningRepository } from './planning.repository';
 import { PlanningService } from './planning.service';
+import { insertTicketTypes } from '../ticket-type/ticket-batch.testing';
 
 const day = (n: number) => new Date(Date.UTC(2026, 9, n));
 
@@ -152,7 +153,8 @@ describe('Resumo financeiro do planejamento (GOL-297, banco em memória)', () =>
     emptyEventOfA = emptyA.id;
     eventOfB = evB.id;
 
-    await db.insert(schema.ticketTypes).values(
+    await insertTicketTypes(
+      db,
       [
         ['Promocional', 45, 10],
         ['Pré-venda 1', 48.33, 30],

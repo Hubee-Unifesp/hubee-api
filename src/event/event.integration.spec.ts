@@ -18,6 +18,7 @@ import { EventController } from './event.controller';
 import { EventRepository } from './event.repository';
 import { EventService } from './event.service';
 import { PNG_SIGNATURE } from '../common/validation/image-upload';
+import { insertTicketTypes } from '../ticket-type/ticket-batch.testing';
 
 /**
  * Eventos geridos por organizadores (GOL-144), com guard, service e repository
@@ -183,9 +184,11 @@ describe('Eventos por organizadores (banco em memória)', () => {
       'Cadastre ao menos um lote de ingressos antes de publicar o evento',
     );
 
-    await db
-      .insert(schema.ticketTypes)
-      .values({ eventId: created.body.id, batch: '1º Lote', price: 30 });
+    await insertTicketTypes(db, {
+      eventId: created.body.id,
+      batch: '1º Lote',
+      price: 30,
+    });
 
     const updated = await http()
       .patch(`/events/${created.body.id}`)
@@ -418,7 +421,7 @@ describe('Eventos por organizadores (banco em memória)', () => {
         })
         .returning();
       originalId = original.id;
-      await db.insert(schema.ticketTypes).values([
+      await insertTicketTypes(db, [
         { eventId: originalId, batch: '1º Lote', price: 40, quantity: 100 },
         { eventId: originalId, batch: '2º Lote', price: 60, quantity: 50 },
       ]);
@@ -475,7 +478,7 @@ describe('Eventos por organizadores (banco em memória)', () => {
         endDate: new Date('2026-12-11T02:00:00Z'),
       })
       .returning();
-    await db.insert(schema.ticketTypes).values([
+    await insertTicketTypes(db, [
       { eventId: event.id, batch: 'A', price: 10, quantity: 30 },
       { eventId: event.id, batch: 'B', price: 20, quantity: 20 },
     ]);

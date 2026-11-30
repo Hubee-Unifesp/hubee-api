@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import * as schema from '../database/schema';
 import type { DrizzleDatabase } from '../database/database.provider';
 import { EventRepository } from './event.repository';
+import { insertTicketTypes } from '../ticket-type/ticket-batch.testing';
 
 describe('EventRepository (banco em memória)', () => {
   let pglite: PGlite;
@@ -135,23 +136,20 @@ describe('EventRepository (banco em memória)', () => {
       })
       .returning();
 
-    const [freeBatch, paidBatch] = await db
-      .insert(schema.ticketTypes)
-      .values([
-        {
-          eventId: futureEvent.id,
-          batch: 'Lote gratuito',
-          price: 0,
-          quantity: 50,
-        },
-        {
-          eventId: futureEvent.id,
-          batch: 'Lote pago',
-          price: 100,
-          quantity: 150,
-        },
-      ])
-      .returning();
+    const [freeBatch, paidBatch] = await insertTicketTypes(db, [
+      {
+        eventId: futureEvent.id,
+        batch: 'Lote gratuito',
+        price: 0,
+        quantity: 50,
+      },
+      {
+        eventId: futureEvent.id,
+        batch: 'Lote pago',
+        price: 100,
+        quantity: 150,
+      },
+    ]);
 
     const [paidOrderOne, paidOrderTwo, pendingOrder] = await db
       .insert(schema.orders)
@@ -188,15 +186,15 @@ describe('EventRepository (banco em memória)', () => {
 
     // Recife: o lote mais barato esgotou, sobra o Camarote.
     // Rascunho: todos os lotes esgotaram.
-    const [recifeSoldOut, , draftFirst, draftSecond] = await db
-      .insert(schema.ticketTypes)
-      .values([
+    const [recifeSoldOut, , draftFirst, draftSecond] = await insertTicketTypes(
+      db,
+      [
         { eventId: recifeEvent.id, batch: 'Pista', price: 40, quantity: 1 },
         { eventId: recifeEvent.id, batch: 'Camarote', price: 80, quantity: 10 },
         { eventId: draftEvent.id, batch: 'Lote 1', price: 25, quantity: 1 },
         { eventId: draftEvent.id, batch: 'Lote 2', price: 35, quantity: 1 },
-      ])
-      .returning();
+      ],
+    );
     await db.insert(schema.tickets).values(
       [recifeSoldOut, draftFirst, draftSecond].map((ticketType) => ({
         qrCode: `sold-out-${ticketType.id}`,

@@ -11,7 +11,7 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { organizations } from './organization.schema';
-import { ticketTypes } from './ticket-type.schema';
+import { ticketBatches, ticketTypes } from './ticket-type.schema';
 import { venues } from './venue.schema';
 
 export const eventStatus = pgEnum('event_status', [
@@ -33,6 +33,12 @@ export const eventAgeRating = pgEnum('event_age_rating', [
 ]);
 
 export type EventAgeRating = (typeof eventAgeRating.enumValues)[number];
+
+// `dated`: cada lote abre e fecha pelas datas; `manual`: o organizador encerra
+// o lote quando quiser. Nos dois modos o lote também vira quando esgota.
+export const ticketBatchMode = pgEnum('ticket_batch_mode', ['dated', 'manual']);
+
+export type TicketBatchMode = (typeof ticketBatchMode.enumValues)[number];
 
 export const EVENT_CATEGORIES = [
   'festas',
@@ -71,6 +77,7 @@ export const events = pgTable(
     featured: boolean('featured').notNull().default(false),
     // Público esperado usado no planejamento financeiro (break-even, GOL-297).
     expectedAudience: integer('expected_audience'),
+    batchMode: ticketBatchMode('batch_mode').notNull().default('dated'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -101,4 +108,5 @@ export const eventsRelations = relations(events, ({ one, many }) => ({
     references: [venues.id],
   }),
   ticketTypes: many(ticketTypes),
+  ticketBatches: many(ticketBatches),
 }));

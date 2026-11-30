@@ -32,6 +32,7 @@ import { PlanningController } from '../planning/planning.controller';
 import { SuppliersController } from '../suppliers/suppliers.controller';
 import { TaskController } from '../task/task.controller';
 import { TicketController } from '../ticket/ticket.controller';
+import { TicketBatchController } from '../ticket-type/ticket-batch.controller';
 import { TicketTypeController } from '../ticket-type/ticket-type.controller';
 import { TicketTypeService } from '../ticket-type/ticket-type.service';
 import { VenueController } from '../venue/venue.controller';
@@ -46,6 +47,7 @@ const CONTROLLERS: Type[] = [
   EventController,
   EventAiAssistantController,
   TicketTypeController,
+  TicketBatchController,
   OrganizationController,
   VenueController,
   SuppliersController,
@@ -75,6 +77,7 @@ const PUBLIC_ROUTES = [
   'GET /events/:id',
   'GET /events/:eventId/ticket-types',
   'GET /events/:eventId/ticket-types/:id',
+  'GET /events/:eventId/batches',
   'GET /organizations',
   'GET /organizations/:id',
   'GET /venues',
@@ -121,6 +124,10 @@ const ORGANIZER_WRITE_ROUTES = [
   'POST /events/:eventId/ticket-types',
   'PATCH /events/:eventId/ticket-types/:id',
   'DELETE /events/:eventId/ticket-types/:id',
+  'POST /events/:eventId/batches',
+  'PATCH /events/:eventId/batches/:id',
+  'POST /events/:eventId/batches/:id/close',
+  'DELETE /events/:eventId/batches/:id',
   'POST /venues',
   'POST /events/:eventId/tasks',
   'PATCH /events/:eventId/tasks/:id',
