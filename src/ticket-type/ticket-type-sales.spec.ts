@@ -1,172 +1,226 @@
 import { describe, expect, it } from '@jest/globals';
-import type { TicketTypeModality } from '../database/schema';
 import {
+  batchStates,
   cheapestCurrentLot,
-  type SalesLotInput,
   withSalesStatus,
+  type SalesBatchInput,
+  type SalesLotInput,
 } from './ticket-type-sales';
 
-const now = new Date('2026-06-01T12:00:00Z');
+const NOW = new Date('2026-12-01T12:00:00Z');
+const BEFORE = new Date('2026-11-01T12:00:00Z');
+const AFTER = new Date('2027-01-01T12:00:00Z');
 
-function lot(
+function batch(
   id: string,
-  overrides: Partial<SalesLotInput> & { modality?: TicketTypeModality } = {},
-): SalesLotInput {
+  position: number,
+  overrides: Partial<SalesBatchInput> = {},
+): SalesBatchInput {
   return {
     id,
-    batch: id,
-    price: 50,
-    quantity: 10,
-    available: 10,
-    modality: 'inteira',
+    eventId: 'event-1',
+    name: `${position}º Lote`,
+    position,
     salesStartDate: null,
     salesEndDate: null,
+    closedAt: null,
     ...overrides,
   };
 }
 
-const onSaleIds = (lots: SalesLotInput[]) =>
-  withSalesStatus(lots, now)
-    .filter((item) => item.onSale)
-    .map((item) => item.id);
+function category(
+  id: string,
+  batchId: string,
+  overrides: Partial<SalesLotInput> = {},
+): SalesLotInput {
+  return {
+    id,
+    eventId: 'event-1',
+    batchId,
+    batch: id,
+    price: 50,
+    quantity: 100,
+    available: 100,
+    modality: 'inteira',
+    salesStartDate: null,
+    salesEndDate: null,
+    createdAt: BEFORE,
+    ...overrides,
+  };
+}
 
-describe('withSalesStatus()', () => {
-  it('abre só o primeiro lote da fila na ordem de venda', () => {
-    expect(
-      onSaleIds([
-        lot('segundo', { salesStartDate: new Date('2026-05-02') }),
-        lot('primeiro', { salesStartDate: new Date('2026-05-01') }),
-      ]),
-    ).toEqual(['primeiro']);
+const LOTE_1 = batch('b1', 1);
+const LOTE_2 = batch('b2', 2);
+const LOTE_3 = batch('b3', 3);
+
+describe('batchStates', () => {
+  it('só o primeiro lote aberto vende; os outros esperam', () => {
+    const states = batchStates(
+      [LOTE_2, LOTE_1, LOTE_3],
+      [category('i1', 'b1'), category('i2', 'b2'), category('i3', 'b3')],
+      'dated',
+      NOW,
+    );
+
+    expect(Object.fromEntries(states)).toEqual({
+      b1: 'on_sale',
+      b2: 'waiting',
+      b3: 'waiting',
+    });
   });
 
-  it('abre o próximo lote quando o anterior esgota', () => {
-    expect(
-      onSaleIds([
-        lot('primeiro', { price: 30, available: 0 }),
-        lot('segundo', { price: 40 }),
-        lot('terceiro', { price: 50 }),
-      ]),
-    ).toEqual(['segundo']);
+  it('vira o lote quando todas as categorias esgotam, não quando só uma esgota', () => {
+    const meiaEsgotada = batchStates(
+      [LOTE_1, LOTE_2],
+      [
+        category('i1', 'b1'),
+        category('m1', 'b1', { modality: 'meia', available: 0 }),
+        category('i2', 'b2'),
+      ],
+      'dated',
+      NOW,
+    );
+    expect(meiaEsgotada.get('b1')).toBe('on_sale');
+
+    const tudoEsgotado = batchStates(
+      [LOTE_1, LOTE_2],
+      [
+        category('i1', 'b1', { available: 0 }),
+        category('m1', 'b1', { modality: 'meia', available: 0 }),
+        category('i2', 'b2'),
+      ],
+      'dated',
+      NOW,
+    );
+    expect(Object.fromEntries(tudoEsgotado)).toEqual({
+      b1: 'sold_out',
+      b2: 'on_sale',
+    });
   });
 
-  it('abre o próximo lote quando o fim de vendas do anterior passa, mesmo com saldo', () => {
-    expect(
-      onSaleIds([
-        lot('primeiro', {
-          salesStartDate: new Date('2026-05-01'),
-          salesEndDate: new Date('2026-05-31'),
-        }),
-        lot('segundo', { salesStartDate: new Date('2026-05-31') }),
-      ]),
-    ).toEqual(['segundo']);
+  it('no modo por data, vira quando vence e espera a data de início', () => {
+    const states = batchStates(
+      [
+        batch('b1', 1, { salesEndDate: BEFORE }),
+        batch('b2', 2, { salesStartDate: AFTER }),
+      ],
+      [category('i1', 'b1'), category('i2', 'b2')],
+      'dated',
+      NOW,
+    );
+
+    expect(Object.fromEntries(states)).toEqual({
+      b1: 'expired',
+      b2: 'scheduled',
+    });
   });
 
-  it('não abre nenhum lote enquanto o atual ainda não começou a vender', () => {
-    expect(
-      onSaleIds([
-        lot('primeiro', { salesStartDate: new Date('2026-07-01') }),
-        lot('segundo', { salesStartDate: new Date('2026-07-02') }),
-      ]),
-    ).toEqual([]);
+  it('no modo manual ignora as datas e só vira por encerramento ou esgotamento', () => {
+    const states = batchStates(
+      [
+        batch('b1', 1, { salesEndDate: BEFORE, closedAt: BEFORE }),
+        batch('b2', 2, { salesStartDate: AFTER, salesEndDate: BEFORE }),
+      ],
+      [category('i1', 'b1'), category('i2', 'b2')],
+      'manual',
+      NOW,
+    );
+
+    expect(Object.fromEntries(states)).toEqual({
+      b1: 'closed',
+      b2: 'on_sale',
+    });
   });
 
-  it('não abre nada quando todos os lotes fecharam', () => {
+  it('pula lote sem categorias', () => {
+    const states = batchStates(
+      [LOTE_1, LOTE_2],
+      [category('i2', 'b2')],
+      'dated',
+      NOW,
+    );
+
+    expect(Object.fromEntries(states)).toEqual({
+      b1: 'waiting',
+      b2: 'on_sale',
+    });
+  });
+});
+
+describe('withSalesStatus', () => {
+  it('vende só as categorias com saldo do lote da vez e informa o lote', () => {
+    const lots = withSalesStatus(
+      [
+        category('i1', 'b1'),
+        category('m1', 'b1', { modality: 'meia', available: 0 }),
+        category('i2', 'b2'),
+      ],
+      [LOTE_1, LOTE_2],
+      new Map([['event-1', 'dated' as const]]),
+      NOW,
+    );
+
     expect(
-      onSaleIds([
-        lot('primeiro', { available: 0 }),
-        lot('segundo', { salesEndDate: new Date('2026-05-01') }),
-      ]),
-    ).toEqual([]);
+      lots.map((lot) => [lot.id, lot.onSale, lot.batchName, lot.batchState]),
+    ).toEqual([
+      ['i1', true, '1º Lote', 'on_sale'],
+      ['m1', false, '1º Lote', 'on_sale'],
+      ['i2', false, '2º Lote', 'waiting'],
+    ]);
   });
 
-  it('mantém uma fila independente por modalidade', () => {
-    expect(
-      onSaleIds([
-        lot('inteira-1', { price: 50 }),
-        lot('inteira-2', { price: 60 }),
-        lot('meia-1', { modality: 'meia', price: 25, available: 0 }),
-        lot('meia-2', { modality: 'meia', price: 30 }),
-        lot('vip-1', { modality: 'vip', price: 200 }),
+  it('calcula cada evento com o próprio modo', () => {
+    const lots = withSalesStatus(
+      [
+        category('a', 'ba', { eventId: 'e-a' }),
+        category('b', 'bb', { eventId: 'e-b' }),
+      ],
+      [
+        batch('ba', 1, { eventId: 'e-a', salesEndDate: BEFORE }),
+        batch('bb', 1, { eventId: 'e-b', salesEndDate: BEFORE }),
+      ],
+      new Map([
+        ['e-a', 'dated' as const],
+        ['e-b', 'manual' as const],
       ]),
-    ).toEqual(['inteira-1', 'meia-2', 'vip-1']);
-  });
+      NOW,
+    );
 
-  it('preserva a ordem de entrada e o restante dos campos', () => {
-    const lots = [lot('b', { price: 60 }), lot('a', { price: 50 })];
-
-    expect(withSalesStatus(lots, now)).toEqual([
-      { ...lots[0], onSale: false },
-      { ...lots[1], onSale: true },
+    expect(lots.map((lot) => [lot.id, lot.onSale])).toEqual([
+      ['a', false],
+      ['b', true],
     ]);
   });
 });
 
-describe('cheapestCurrentLot()', () => {
-  const cheapestId = (lots: SalesLotInput[]) =>
-    cheapestCurrentLot(lots, now)?.id;
+describe('cheapestCurrentLot', () => {
+  it('usa a categoria mais barata com saldo do lote da vez', () => {
+    const lots = withSalesStatus(
+      [
+        category('i1', 'b1', { price: 80 }),
+        category('m1', 'b1', { modality: 'meia', price: 40, available: 0 }),
+        category('v1', 'b1', { modality: 'vip', price: 200 }),
+        category('i2', 'b2', { price: 10 }),
+      ],
+      [LOTE_1, LOTE_2],
+      new Map([['event-1', 'dated' as const]]),
+      NOW,
+    );
 
-  it('mostra o lote da vez mesmo que um lote seguinte seja mais barato', () => {
-    expect(
-      cheapestId([
-        lot('primeiro', { price: 100, salesStartDate: new Date('2026-05-01') }),
-        lot('segundo', { price: 40, salesStartDate: new Date('2026-07-01') }),
-      ]),
-    ).toBe('primeiro');
+    expect(cheapestCurrentLot(lots)?.id).toBe('i1');
   });
 
-  it('passa para o próximo lote quando o anterior esgota ou expira', () => {
-    const proximo = lot('proximo', {
-      price: 120,
-      salesStartDate: new Date('2026-07-01'),
-    });
-    expect(
-      cheapestId([
-        lot('esgotado', {
-          price: 80,
-          available: 0,
-          salesStartDate: new Date('2026-05-01'),
-        }),
-        proximo,
-      ]),
-    ).toBe('proximo');
-    expect(
-      cheapestId([
-        lot('expirado', {
-          price: 80,
-          salesStartDate: new Date('2026-05-01'),
-          salesEndDate: new Date('2026-05-31'),
-        }),
-        proximo,
-      ]),
-    ).toBe('proximo');
-  });
+  it('cai na mais barata de todas quando nenhum lote está na vez', () => {
+    const lots = withSalesStatus(
+      [
+        category('i1', 'b1', { price: 80, available: 0 }),
+        category('i2', 'b2', { price: 60, available: 0 }),
+      ],
+      [LOTE_1, LOTE_2],
+      new Map([['event-1', 'dated' as const]]),
+      NOW,
+    );
 
-  it('considera o lote da vez antes da abertura das vendas', () => {
-    expect(
-      cheapestId([lot('futuro', { salesStartDate: new Date('2026-07-01') })]),
-    ).toBe('futuro');
-  });
-
-  it('usa o mais barato entre as filas de cada modalidade', () => {
-    expect(
-      cheapestId([
-        lot('inteira', { price: 100 }),
-        lot('meia', { price: 50, modality: 'meia' }),
-      ]),
-    ).toBe('meia');
-  });
-
-  it('cai no mais barato de todos quando nenhum lote está na vez', () => {
-    expect(
-      cheapestId([
-        lot('caro', { price: 90, available: 0 }),
-        lot('barato', { price: 30, available: 0 }),
-      ]),
-    ).toBe('barato');
-  });
-
-  it('retorna undefined sem lotes', () => {
-    expect(cheapestId([])).toBeUndefined();
+    expect(cheapestCurrentLot(lots)?.id).toBe('i2');
   });
 });

@@ -50,6 +50,7 @@ function makeEvent(overrides: Partial<Event> = {}): Event {
     photoUrl: null,
     featured: false,
     expectedAudience: null,
+    batchMode: 'dated',
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -64,6 +65,8 @@ function makeTicketType(overrides: Partial<TicketType> = {}): TicketType {
     price: 50,
     quantity: 10,
     modality: 'inteira',
+    batchId: 'batch-1',
+    description: null,
     salesStartDate: null,
     salesEndDate: null,
     createdAt: new Date(),
@@ -484,22 +487,17 @@ describe('OrderService', () => {
       expect(orderRepository.create).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['que ainda não abriu', { salesStartDate: new Date('2999-01-01') }],
-      ['que já fechou', { salesEndDate: new Date('2000-01-01') }],
-    ])(
-      'recusa comprar de lote com janela de vendas %s',
-      async (_label, lot) => {
-        givenLot(lot);
+    it('recusa comprar categoria cujo lote não está vendendo (fora da janela ou na fila)', async () => {
+      givenLot({ salesStartDate: new Date('2999-01-01') });
+      ticketTypeService.findOnSaleIds.mockResolvedValue(new Set());
 
-        await expect(
-          service.create(mockAuthUser, {
-            items: [{ ticketTypeId: 'type-1', quantity: 1 }],
-          }),
-        ).rejects.toThrow('As vendas do lote "1º lote"');
-        expect(orderRepository.create).not.toHaveBeenCalled();
-      },
-    );
+      await expect(
+        service.create(mockAuthUser, {
+          items: [{ ticketTypeId: 'type-1', quantity: 1 }],
+        }),
+      ).rejects.toThrow('As vendas do lote "1º lote"');
+      expect(orderRepository.create).not.toHaveBeenCalled();
+    });
 
     it('vende lote dentro da própria janela de vendas', async () => {
       givenLot({
@@ -523,7 +521,7 @@ describe('OrderService', () => {
           items: [{ ticketTypeId: 'type-1', quantity: 1 }],
         }),
       ).rejects.toThrow(
-        'As vendas do lote "2º lote" do evento "Festa Junina" só abrem quando o lote anterior esgotar ou encerrar',
+        'As vendas do lote "2º lote" do evento "Festa Junina" não estão abertas: só o lote da vez vende, e ele vira quando esgota, vence ou é encerrado',
       );
       expect(orderRepository.create).not.toHaveBeenCalled();
     });

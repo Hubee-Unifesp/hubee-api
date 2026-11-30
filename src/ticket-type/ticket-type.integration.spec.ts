@@ -4,6 +4,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { pushSchema } from 'drizzle-kit/api';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import request from 'supertest';
 import { DRIZZLE } from '../database/database.constants';
@@ -15,9 +16,11 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { OrganizationService } from '../organization/organization.service';
 import { StorageService } from '../storage/storage.service';
 import { VenueService } from '../venue/venue.service';
+import { TicketBatchController } from './ticket-batch.controller';
 import { TicketTypeController } from './ticket-type.controller';
 import { TicketTypeRepository } from './ticket-type.repository';
 import { TicketTypeService } from './ticket-type.service';
+import { insertTicketTypes } from './ticket-batch.testing';
 
 /**
  * Lotes de ingressos geridos por organizadores (GOL-206), com guard, service e
@@ -30,6 +33,8 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
   let orgA: string;
   let orgB: string;
   let eventOfA: string;
+  let batchEvent: string;
+  let database: ReturnType<typeof drizzle<typeof schema>>;
   let eventOfB: string;
   let lotOfB: string;
   let cancelledEventOfA: string;
@@ -46,12 +51,13 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
   beforeAll(async () => {
     pglite = new PGlite();
     const db = drizzle(pglite, { schema });
+    database = db;
     const { apply } = await pushSchema(schema as never, db as never);
     await apply();
 
     const module = await Test.createTestingModule({
       imports: [JwtModule.register({ secret: 'test-secret' })],
-      controllers: [TicketTypeController],
+      controllers: [TicketTypeController, TicketBatchController],
       providers: [
         TicketTypeService,
         TicketTypeRepository,
@@ -132,20 +138,30 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
       ])
       .returning();
 
-    [{ id: lotOfCancelled }] = await db
-      .insert(schema.ticketTypes)
-      .values({ eventId: cancelledEventOfA, batch: 'Lote C', price: 20 })
-      .returning();
-
-    [{ id: lotOfB }] = await db
-      .insert(schema.ticketTypes)
+    [{ id: batchEvent }] = await db
+      .insert(schema.events)
       .values({
-        eventId: eventOfB,
-        batch: 'Lote B',
-        price: '40.00',
-        quantity: 80,
+        name: 'Calourada com lotes',
+        organizerId: orgA,
+        venueId,
+        startDate: new Date('2027-12-10T20:00:00Z'),
+        endDate: new Date('2027-12-11T02:00:00Z'),
+        status: 'published',
       })
       .returning();
+
+    [{ id: lotOfCancelled }] = await insertTicketTypes(db, {
+      eventId: cancelledEventOfA,
+      batch: 'Lote C',
+      price: 20,
+    });
+
+    [{ id: lotOfB }] = await insertTicketTypes(db, {
+      eventId: eventOfB,
+      batch: 'Lote B',
+      price: '40.00',
+      quantity: 80,
+    });
 
     const names = ['organizer', 'orgAdmin', 'readOnly', 'buyer', 'admin'];
     const users = await db
@@ -379,7 +395,7 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
       const created = await http()
         .post(`/events/${eventOfA}/ticket-types`)
         .set(as('organizer'))
-        .send(newLot())
+        .send(newLot(`Lote PATCH ${field}`))
         .expect(201);
 
       await http()
@@ -389,4 +405,141 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
         .expect(400);
     },
   );
+
+  describe('lotes em sequência com categorias', () => {
+    const batchesOf = async () =>
+      (await http().get(`/events/${batchEvent}/batches`).expect(200)).body;
+
+    it('só o lote da vez vende; encerrar passa para o próximo e não tem volta', async () => {
+      const primeiro = await http()
+        .post(`/events/${batchEvent}/batches`)
+        .set(as('organizer'))
+        .send({ name: '1º Lote' })
+        .expect(201);
+      const segundo = await http()
+        .post(`/events/${batchEvent}/batches`)
+        .set(as('organizer'))
+        .send({ name: '2º Lote' })
+        .expect(201);
+      expect([primeiro.body.position, segundo.body.position]).toEqual([1, 2]);
+
+      for (const [batchId, modality, price] of [
+        [primeiro.body.id, 'inteira', 80],
+        [primeiro.body.id, 'meia', 40],
+        [segundo.body.id, 'inteira', 100],
+      ] as const) {
+        const created = await http()
+          .post(`/events/${batchEvent}/ticket-types`)
+          .set(as('organizer'))
+          .send({ batchId, modality, price, quantity: 50 })
+          .expect(201);
+        expect(created.body.batchId).toBe(batchId);
+      }
+
+      await http()
+        .post(`/events/${batchEvent}/ticket-types`)
+        .set(as('organizer'))
+        .send({
+          batchId: primeiro.body.id,
+          modality: 'meia',
+          price: 45,
+          quantity: 5,
+        })
+        .expect(409);
+
+      let lista = await batchesOf();
+      expect(lista.mode).toBe('dated');
+      expect(
+        lista.batches.map((batch: { state: string }) => batch.state),
+      ).toEqual(['on_sale', 'waiting']);
+      expect(
+        lista.batches[0].categories.map(
+          (category: { batch: string; onSale: boolean }) => [
+            category.batch,
+            category.onSale,
+          ],
+        ),
+      ).toEqual([
+        ['1º Lote - Inteira', true],
+        ['1º Lote - Meia', true],
+      ]);
+
+      await database
+        .update(schema.events)
+        .set({ batchMode: 'manual' })
+        .where(eq(schema.events.id, batchEvent));
+
+      const fechado = await http()
+        .post(`/events/${batchEvent}/batches/${primeiro.body.id}/close`)
+        .set(as('organizer'))
+        .expect(200);
+      expect(fechado.body.state).toBe('closed');
+
+      lista = await batchesOf();
+      expect(lista.mode).toBe('manual');
+      expect(
+        lista.batches.map((batch: { state: string }) => batch.state),
+      ).toEqual(['closed', 'on_sale']);
+
+      await http()
+        .post(`/events/${batchEvent}/batches/${primeiro.body.id}/close`)
+        .set(as('organizer'))
+        .expect(422);
+      await http()
+        .patch(`/events/${batchEvent}/batches/${primeiro.body.id}`)
+        .set(as('organizer'))
+        .send({ salesEndDate: '2027-12-01T00:00:00.000Z' })
+        .expect(422);
+    });
+
+    it('renomear o lote atualiza o rótulo das categorias e excluir remove tudo', async () => {
+      const lote = await http()
+        .post(`/events/${batchEvent}/batches`)
+        .set(as('organizer'))
+        .send({ name: 'Lote extra' })
+        .expect(201);
+      await http()
+        .post(`/events/${batchEvent}/ticket-types`)
+        .set(as('organizer'))
+        .send({
+          batchId: lote.body.id,
+          modality: 'vip',
+          price: 200,
+          quantity: 10,
+        })
+        .expect(201);
+
+      const renomeado = await http()
+        .patch(`/events/${batchEvent}/batches/${lote.body.id}`)
+        .set(as('organizer'))
+        .send({ name: 'Lote final' })
+        .expect(200);
+      expect(renomeado.body.categories[0].batch).toBe('Lote final - VIP');
+
+      await http()
+        .post(`/events/${batchEvent}/batches`)
+        .set(as('organizer'))
+        .send({ name: 'Lote final' })
+        .expect(409);
+
+      await http()
+        .delete(`/events/${batchEvent}/batches/${lote.body.id}`)
+        .set(as('organizer'))
+        .expect(204);
+      const lista = await batchesOf();
+      expect(
+        lista.batches.some(
+          (batch: { id: string }) => batch.id === lote.body.id,
+        ),
+      ).toBe(false);
+    });
+
+    it('membro read_only não cria nem encerra lote', async () => {
+      await http()
+        .post(`/events/${batchEvent}/batches`)
+        .set(as('readOnly'))
+        .send({ name: 'Proibido' })
+        .expect(403);
+    });
+  });
 });

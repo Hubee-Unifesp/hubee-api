@@ -7,8 +7,10 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ticketTypeModality } from '../../database/schema';
 import type { TicketTypeModality } from '../../database/schema';
@@ -21,12 +23,18 @@ export const trimToNull = ({ value }: { value: unknown }) => {
 
 /** O evento vem da rota (`/events/:eventId/ticket-types`), não do corpo. */
 export class CreateTicketTypeDto {
+  /** Lote da categoria. Sem ele, o lote é achado ou criado pelo nome em `batch`. */
+  @IsOptional()
+  @IsUUID('4', { message: 'Lote inválido.' })
+  batchId?: string;
+
+  @ValidateIf((dto: CreateTicketTypeDto) => !dto.batchId)
   @IsString()
   @IsNotEmpty({ message: 'O nome do lote é obrigatório.' })
   @MaxLength(100, {
     message: 'O nome do lote deve ter no máximo 100 caracteres.',
   })
-  batch: string;
+  batch?: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, { message: 'O preço do ingresso não pode ser negativo.' })

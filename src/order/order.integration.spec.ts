@@ -39,6 +39,7 @@ import { OrderItemRepository } from './order-item.repository';
 import { OrderRepository } from './order.repository';
 import { PENDING_ORDER_TTL_MINUTES } from './order-reservation';
 import { OrderService } from './order.service';
+import { insertTicketTypes } from '../ticket-type/ticket-batch.testing';
 
 /**
  * Compra de ponta a ponta (GOL-175), com services, repositories e SQL reais
@@ -62,29 +63,17 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
 
   async function newLot(quantity: number, price = 50) {
     newestLotStart -= 1000;
-    const [lot] = await db
-      .insert(schema.ticketTypes)
-      .values({
+    const [lot] = await insertTicketTypes(
+      db,
+      {
         eventId,
         batch: `Lote ${Math.random()}`,
         price,
         quantity,
         salesStartDate: new Date(newestLotStart),
-      })
-      .returning();
-    return lot.id;
-  }
-
-  async function newQueuedLot(
-    modality: 'vip' | 'meia',
-    batch: string,
-    quantity: number,
-    window: { salesStartDate?: Date; salesEndDate?: Date } = {},
-  ) {
-    const [lot] = await db
-      .insert(schema.ticketTypes)
-      .values({ eventId, batch, price: 50, quantity, modality, ...window })
-      .returning();
+      },
+      { atFront: true },
+    );
     return lot.id;
   }
 
@@ -383,13 +372,34 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
       expect(items).toHaveLength(0);
     });
 
-    it('lote só fica à venda quando o anterior da mesma modalidade esgota', async () => {
-      const first = await newQueuedLot('vip', 'VIP 1º lote', 1, {
-        salesStartDate: new Date('1990-01-01'),
-      });
-      const second = await newQueuedLot('vip', 'VIP 2º lote', 5, {
-        salesStartDate: new Date('1990-01-02'),
-      });
+    it('só o lote da vez vende; o seguinte abre quando todas as categorias do lote esgotam', async () => {
+      const [vip1, meia1, vip2] = await insertTicketTypes(
+        db,
+        [
+          {
+            eventId,
+            batch: 'Fila 1º lote - VIP',
+            modality: 'vip',
+            price: 50,
+            quantity: 1,
+          },
+          {
+            eventId,
+            batch: 'Fila 1º lote - Meia',
+            modality: 'meia',
+            price: 25,
+            quantity: 1,
+          },
+          {
+            eventId,
+            batch: 'Fila 2º lote - VIP',
+            modality: 'vip',
+            price: 60,
+            quantity: 5,
+          },
+        ],
+        { atFront: true },
+      );
 
       const onSaleOf = async () => {
         const response = await http()
@@ -401,33 +411,53 @@ describe('Pedidos, checkout e ingressos (banco em memória)', () => {
             lot.onSale,
           ]),
         );
-        return [byId.get(first), byId.get(second)];
+        return [byId.get(vip1.id), byId.get(meia1.id), byId.get(vip2.id)];
       };
 
-      expect(await onSaleOf()).toEqual([true, false]);
+      expect(await onSaleOf()).toEqual([true, true, false]);
       const refused = await order('ana', [
-        { ticketTypeId: second, quantity: 1 },
+        { ticketTypeId: vip2.id, quantity: 1 },
       ]).expect(422);
-      expect(refused.body.message).toContain(
-        'só abrem quando o lote anterior esgotar ou encerrar',
+      expect(refused.body.message).toContain('só o lote da vez vende');
+
+      await order('ana', [{ ticketTypeId: vip1.id, quantity: 1 }]).expect(201);
+      expect(await onSaleOf()).toEqual([false, true, false]);
+
+      await order('bruno', [{ ticketTypeId: meia1.id, quantity: 1 }]).expect(
+        201,
       );
-
-      await order('ana', [{ ticketTypeId: first, quantity: 1 }]).expect(201);
-
-      expect(await onSaleOf()).toEqual([false, true]);
-      await order('bruno', [{ ticketTypeId: second, quantity: 1 }]).expect(201);
+      expect(await onSaleOf()).toEqual([false, false, true]);
+      await order('bruno', [{ ticketTypeId: vip2.id, quantity: 1 }]).expect(
+        201,
+      );
     });
 
-    it('lote seguinte abre quando o anterior encerra pela data, mesmo com saldo', async () => {
-      await newQueuedLot('meia', 'Meia 1º lote', 10, {
-        salesStartDate: new Date('1990-01-01'),
-        salesEndDate: new Date('1990-02-01'),
-      });
-      const next = await newQueuedLot('meia', 'Meia 2º lote', 10, {
-        salesStartDate: new Date('1990-02-01'),
-      });
+    it('lote seguinte abre quando o anterior vence pela data, mesmo com saldo', async () => {
+      const [, next] = await insertTicketTypes(
+        db,
+        [
+          {
+            eventId,
+            batch: 'Data 1º lote - Meia',
+            modality: 'meia',
+            price: 25,
+            quantity: 10,
+            salesStartDate: new Date('1990-01-01'),
+            salesEndDate: new Date('1990-02-01'),
+          },
+          {
+            eventId,
+            batch: 'Data 2º lote - Meia',
+            modality: 'meia',
+            price: 30,
+            quantity: 10,
+            salesStartDate: new Date('1990-02-01'),
+          },
+        ],
+        { atFront: true },
+      );
 
-      await order('ana', [{ ticketTypeId: next, quantity: 1 }]).expect(201);
+      await order('ana', [{ ticketTypeId: next.id, quantity: 1 }]).expect(201);
     });
 
     it('lote inexistente responde 404', async () => {

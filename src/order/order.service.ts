@@ -19,7 +19,6 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { OrderItemRepository } from './order-item.repository';
 import { isReservationExpired } from './order-reservation';
-import { isLotWindowOpen } from '../ticket-type/ticket-type-sales';
 import { FindAllOrdersFilters, OrderRepository } from './order.repository';
 import type { OrderStatus } from '../database/schema';
 
@@ -268,12 +267,6 @@ export class OrderService {
         );
       }
 
-      if (checkOnSale && !isLotWindowOpen(ticketType, now)) {
-        throw new UnprocessableEntityException(
-          `As vendas do ${label} não estão abertas`,
-        );
-      }
-
       const available = ticketType.quantity - (reserved.get(ticketTypeId) ?? 0);
       if (available <= 0) {
         throw new UnprocessableEntityException(`O ${label} está esgotado`);
@@ -286,7 +279,7 @@ export class OrderService {
 
       if (checkOnSale && !onSaleIds.has(ticketTypeId)) {
         throw new UnprocessableEntityException(
-          `As vendas do ${label} só abrem quando o lote anterior esgotar ou encerrar`,
+          `As vendas do ${label} não estão abertas: só o lote da vez vende, e ele vira quando esgota, vence ou é encerrado`,
         );
       }
     }
