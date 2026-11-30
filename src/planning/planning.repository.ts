@@ -88,6 +88,7 @@ export class PlanningRepository {
         description: expenses.description,
         group: expenses.group,
         category: expenses.category,
+        amount: expenses.amount,
       })
       .from(expenses)
       .where(eq(expenses.eventId, eventId))

@@ -17,10 +17,11 @@ import {
 import { AiRateLimited } from '../../ai/decorators/ai-rate-limited.decorator';
 import { OrgAccess } from '../../auth/decorators/org-access.decorator';
 import {
-  ExpenseSuggestionsRequestDto,
-  ExpenseSuggestionsResponseDto,
-} from './dto/expense-suggestions.dto';
+  PlanningInterviewTurnDto,
+  PlanningInterviewTurnResponseDto,
+} from './dto/planning-interview.dto';
 import { PlanningReviewResponseDto } from './dto/planning-review.dto';
+import { PlanningScheduleResponseDto } from './dto/planning-schedule.dto';
 import { PlanningAiService } from './planning-ai.service';
 
 const errorSchema = { $ref: '#/components/schemas/ErrorResponse' };
@@ -32,16 +33,16 @@ export class PlanningAiController {
 
   @AiRateLimited()
   @OrgAccess('write', { from: 'event', param: 'eventId' })
-  @Post('expense-suggestions')
+  @Post('interview')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Sugere despesas para o orçamento do evento com IA',
+    summary: 'Processa uma rodada da entrevista do orçamento com IA',
     description:
-      'Usa os dados do evento, os lotes e as despesas já cadastradas para sugerir até 30 despesas que faltam. Nada é salvo.',
+      'Recebe a lista de despesas da entrevista, o tema perguntado e a resposta do organizador. Devolve a lista atualizada, a próxima pergunta e done. A IA só registra despesas que o organizador citou e só preenche valores que ele informou. Nada é salvo.',
   })
-  @ApiOkResponse({ type: ExpenseSuggestionsResponseDto })
+  @ApiOkResponse({ type: PlanningInterviewTurnResponseDto })
   @ApiBadRequestResponse({
-    description: 'Observações longas demais.',
+    description: 'Resposta ausente, longa demais ou rascunho inválido.',
     schema: errorSchema,
   })
   @ApiServiceUnavailableResponse({
@@ -49,11 +50,11 @@ export class PlanningAiController {
       'IA indisponível, sem chave configurada ou com resposta inválida.',
     schema: errorSchema,
   })
-  suggestExpenses(
+  interview(
     @Param('eventId', ParseUUIDPipe) eventId: string,
-    @Body() dto: ExpenseSuggestionsRequestDto,
-  ): Promise<ExpenseSuggestionsResponseDto> {
-    return this.planningAi.suggestExpenses(eventId, dto.notes);
+    @Body() dto: PlanningInterviewTurnDto,
+  ): Promise<PlanningInterviewTurnResponseDto> {
+    return this.planningAi.interviewTurn(eventId, dto);
   }
 
   @AiRateLimited()
@@ -75,5 +76,26 @@ export class PlanningAiController {
     @Param('eventId', ParseUUIDPipe) eventId: string,
   ): Promise<PlanningReviewResponseDto> {
     return this.planningAi.reviewPlanning(eventId);
+  }
+
+  @AiRateLimited()
+  @OrgAccess('write', { from: 'event', param: 'eventId' })
+  @Post('schedule')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Sugere datas para o calendário do planejamento com IA',
+    description:
+      'Usa as despesas e parcelas do evento para sugerir até 8 ações com data (cotar, contratar, pagar, confirmar, divulgar), sempre sobre despesas que já estão no orçamento. As datas ficam entre hoje e o início do evento. Nada é salvo.',
+  })
+  @ApiOkResponse({ type: PlanningScheduleResponseDto })
+  @ApiServiceUnavailableResponse({
+    description:
+      'IA indisponível, sem chave configurada ou com resposta inválida.',
+    schema: errorSchema,
+  })
+  schedule(
+    @Param('eventId', ParseUUIDPipe) eventId: string,
+  ): Promise<PlanningScheduleResponseDto> {
+    return this.planningAi.suggestSchedule(eventId);
   }
 }

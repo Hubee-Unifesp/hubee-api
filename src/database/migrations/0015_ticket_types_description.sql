@@ -1,0 +1,1 @@
+ALTER TABLE "ticket_types" ADD COLUMN IF NOT EXISTS "description" varchar(500);

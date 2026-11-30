@@ -1,4 +1,9 @@
-import type { EventAgeRating, EventCategory, EventStatus } from '../schema';
+import type {
+  EventAgeRating,
+  EventCategory,
+  EventStatus,
+  TicketTypeModality,
+} from '../schema';
 import {
   InviteStatus,
   OrganizationPermission,
@@ -155,6 +160,8 @@ export interface SeedTicketType {
   batch: string;
   price: number;
   quantity: number;
+  modality?: TicketTypeModality;
+  description?: string;
 }
 
 export interface SeedEvent {
@@ -190,9 +197,23 @@ export const seedEvents: SeedEvent[] = [
     photoUrl: null,
     ticketTypes: [
       { batch: '1º Lote - Inteira', price: 180, quantity: 1500 },
-      { batch: '1º Lote - Meia', price: 90, quantity: 500 },
+      {
+        batch: '1º Lote - Meia',
+        price: 90,
+        quantity: 500,
+        modality: 'meia',
+        description:
+          'Para estudantes, pessoas idosas, pessoas com deficiência e jovens de baixa renda. Apresente o documento que comprova o direito na entrada.',
+      },
       { batch: '2º Lote - Inteira', price: 220, quantity: 2000 },
-      { batch: 'VIP', price: 450, quantity: 300 },
+      {
+        batch: 'VIP',
+        price: 450,
+        quantity: 300,
+        modality: 'vip',
+        description:
+          'Área exclusiva em frente ao palco principal, entrada sem fila, open bar de água e refrigerante e banheiros privativos.',
+      },
     ],
   },
   {
@@ -210,7 +231,12 @@ export const seedEvents: SeedEvent[] = [
     photoUrl: null,
     ticketTypes: [
       { batch: 'Lote Único - Inteira', price: 80, quantity: 600 },
-      { batch: 'Lote Único - Meia', price: 40, quantity: 200 },
+      {
+        batch: 'Lote Único - Meia',
+        price: 40,
+        quantity: 200,
+        modality: 'meia',
+      },
     ],
   },
   {
@@ -230,7 +256,14 @@ export const seedEvents: SeedEvent[] = [
     ticketTypes: [
       { batch: 'Early Bird', price: 250, quantity: 300 },
       { batch: '1º Lote', price: 350, quantity: 900 },
-      { batch: 'Estudante', price: 120, quantity: 400 },
+      {
+        batch: 'Estudante',
+        price: 120,
+        quantity: 400,
+        modality: 'estudante',
+        description:
+          'Exclusivo para estudantes. Apresente a carteira estudantil válida ou o comprovante de matrícula na entrada.',
+      },
     ],
   },
   {

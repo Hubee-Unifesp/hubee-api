@@ -93,6 +93,7 @@ const detailRow = {
       price: 35,
       quantity: 100,
       available: 80,
+      onSale: true,
       modality: 'inteira' as const,
       salesStartDate: null,
       salesEndDate: null,
@@ -220,6 +221,7 @@ describe('EventController', () => {
       startDate: new Date('2026-06-20T18:00:00Z'),
       endDate: new Date('2026-06-20T23:00:00Z'),
       featured: false,
+      photoUrl: 'https://cdn.example.com/events/evt-1/cover.jpg',
       organizerName: 'Centro Acadêmico',
       venueName: 'Auditório A',
       venueCity: 'Recife',
@@ -388,6 +390,7 @@ describe('GET /events e GET /events/:id (validação via HTTP)', () => {
           price: 35,
           quantity: 100,
           available: 80,
+          onSale: true,
         },
       ],
     });

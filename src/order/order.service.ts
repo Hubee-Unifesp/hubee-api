@@ -245,6 +245,13 @@ export class OrderService {
       executor,
       now,
     );
+    const onSaleIds = checkOnSale
+      ? await this.ticketTypeService.findOnSaleIds(
+          [...new Set(lots.map((lot) => lot.event.id))],
+          executor,
+          now,
+        )
+      : new Set<string>();
 
     for (const { ticketTypeId, quantity } of requested) {
       const lot = lotsById.get(ticketTypeId);
@@ -260,12 +267,6 @@ export class OrderService {
         );
       }
 
-      if (checkOnSale && !isLotOnSale(ticketType, now)) {
-        throw new UnprocessableEntityException(
-          `As vendas do ${label} não estão abertas`,
-        );
-      }
-
       const available = ticketType.quantity - (reserved.get(ticketTypeId) ?? 0);
       if (available <= 0) {
         throw new UnprocessableEntityException(`O ${label} está esgotado`);
@@ -273,6 +274,12 @@ export class OrderService {
       if (quantity > available) {
         throw new UnprocessableEntityException(
           `O ${label} tem apenas ${available} ingresso(s) disponível(is)`,
+        );
+      }
+
+      if (checkOnSale && !onSaleIds.has(ticketTypeId)) {
+        throw new UnprocessableEntityException(
+          `As vendas do ${label} não estão abertas: só o lote da vez vende, e ele vira quando esgota, vence ou é encerrado`,
         );
       }
     }
@@ -429,16 +436,5 @@ export function isOnSale(
     event.status === 'published' &&
     (event.salesStartDate === null || event.salesStartDate <= now) &&
     event.endDate > now
-  );
-}
-
-/** A janela do lote, quando definida, restringe a do evento. */
-function isLotOnSale(
-  lot: { salesStartDate: Date | null; salesEndDate: Date | null },
-  now: Date,
-) {
-  return (
-    (!lot.salesStartDate || lot.salesStartDate <= now) &&
-    (!lot.salesEndDate || lot.salesEndDate > now)
   );
 }

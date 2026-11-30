@@ -53,6 +53,25 @@ describe('CreateTicketTypeDto', () => {
     ).resolves.toContain('isNumber');
   });
 
+  it('apara a descrição e transforma texto vazio em null', async () => {
+    const dto = plainToInstance(CreateTicketTypeDto, {
+      ...validPayload,
+      description: '   ',
+    });
+
+    await expect(validate(dto)).resolves.toEqual([]);
+    expect(dto.description).toBeNull();
+  });
+
+  it('recusa descrição com mais de 500 caracteres', async () => {
+    await expect(
+      validationErrorsFor(CreateTicketTypeDto, {
+        ...validPayload,
+        description: 'a'.repeat(501),
+      }),
+    ).resolves.toContain('maxLength');
+  });
+
   it('usa zero quando a quantidade não é informada', async () => {
     const dto = plainToInstance(CreateTicketTypeDto, {
       batch: '1º Lote',

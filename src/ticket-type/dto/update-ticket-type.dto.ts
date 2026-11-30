@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsDate,
   IsIn,
@@ -13,6 +13,7 @@ import {
 } from 'class-validator';
 import { ticketTypeModality } from '../../database/schema';
 import type { TicketTypeModality } from '../../database/schema';
+import { trimToNull } from './create-ticket-type.dto';
 
 /**
  * Não estende `PartialType(CreateTicketTypeDto)` de propósito: o evento de um
@@ -46,6 +47,14 @@ export class UpdateTicketTypeDto {
     message: 'Modalidade de ingresso inválida.',
   })
   modality?: TicketTypeModality;
+
+  @IsOptional()
+  @Transform(trimToNull)
+  @IsString({ message: 'A descrição do lote deve ser um texto.' })
+  @MaxLength(500, {
+    message: 'A descrição do lote deve ter no máximo 500 caracteres.',
+  })
+  description?: string | null;
 
   @IsOptional()
   @Type(() => Date)

@@ -1,15 +1,23 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { DRIZZLE } from '../database/database.constants';
 import type {
   DbExecutor,
   DrizzleDatabase,
 } from '../database/database.provider';
-import { events, orderItems, ticketTypes, tickets } from '../database/schema';
+import {
+  events,
+  orderItems,
+  ticketBatches,
+  ticketTypes,
+  tickets,
+  type TicketBatchMode,
+} from '../database/schema';
 import {
   sumCommittedByTicketType,
   withAvailability,
 } from '../order/order-reservation';
+import { withSalesStatus } from './ticket-type-sales';
 
 /**
  * Toda leitura e escrita recebe o `eventId` junto do `id`: o tipo de ingresso
@@ -21,21 +29,124 @@ export class TicketTypeRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDatabase) {}
 
   /** Lotes do evento com o saldo real (`available`) de cada um. */
-  async findAll(eventId: string, executor: DbExecutor = this.db) {
+  findAll(eventId: string, executor: DbExecutor = this.db) {
+    return this.findAllWithSalesStatus([eventId], executor);
+  }
+
+  async findAllWithSalesStatus(
+    eventIds: string[],
+    executor: DbExecutor = this.db,
+    now: Date = new Date(),
+  ) {
     const rows = await executor
       .select()
       .from(ticketTypes)
-      .where(eq(ticketTypes.eventId, eventId))
+      .where(inArray(ticketTypes.eventId, eventIds))
       .orderBy(asc(ticketTypes.createdAt));
-    return withAvailability(executor, rows);
+    const lots = await withAvailability(executor, rows, now);
+    const [batches, modes] = await Promise.all([
+      this.findBatches(eventIds, executor),
+      this.findModes(eventIds, executor),
+    ]);
+    return withSalesStatus(lots, batches, modes, now);
   }
 
-  /** Acrescenta o saldo real (`available`) a lotes já carregados. */
-  withAvailability<T extends { id: string; quantity: number }>(
-    rows: T[],
+  findBatches(eventIds: string[], executor: DbExecutor = this.db) {
+    if (eventIds.length === 0) return Promise.resolve([]);
+    return executor
+      .select()
+      .from(ticketBatches)
+      .where(inArray(ticketBatches.eventId, eventIds))
+      .orderBy(asc(ticketBatches.position), asc(ticketBatches.createdAt));
+  }
+
+  async findModes(
+    eventIds: string[],
+    executor: DbExecutor = this.db,
+  ): Promise<Map<string, TicketBatchMode>> {
+    if (eventIds.length === 0) return new Map();
+    const rows = await executor
+      .select({ id: events.id, batchMode: events.batchMode })
+      .from(events)
+      .where(inArray(events.id, eventIds));
+    return new Map(rows.map((row) => [row.id, row.batchMode]));
+  }
+
+  async findBatch(eventId: string, id: string, executor: DbExecutor = this.db) {
+    const [batch] = await executor
+      .select()
+      .from(ticketBatches)
+      .where(and(eq(ticketBatches.id, id), eq(ticketBatches.eventId, eventId)));
+    return batch;
+  }
+
+  async findBatchByName(
+    eventId: string,
+    name: string,
     executor: DbExecutor = this.db,
   ) {
-    return withAvailability(executor, rows);
+    const [batch] = await executor
+      .select()
+      .from(ticketBatches)
+      .where(
+        and(eq(ticketBatches.eventId, eventId), eq(ticketBatches.name, name)),
+      );
+    return batch;
+  }
+
+  async nextBatchPosition(
+    eventId: string,
+    executor: DbExecutor = this.db,
+  ): Promise<number> {
+    const [last] = await executor
+      .select({ position: ticketBatches.position })
+      .from(ticketBatches)
+      .where(eq(ticketBatches.eventId, eventId))
+      .orderBy(desc(ticketBatches.position))
+      .limit(1);
+    return (last?.position ?? 0) + 1;
+  }
+
+  async createBatch(
+    data: typeof ticketBatches.$inferInsert,
+    executor: DbExecutor = this.db,
+  ) {
+    const [batch] = await executor
+      .insert(ticketBatches)
+      .values(data)
+      .returning();
+    return batch;
+  }
+
+  async updateBatch(
+    eventId: string,
+    id: string,
+    data: Partial<typeof ticketBatches.$inferInsert>,
+    executor: DbExecutor = this.db,
+  ) {
+    const [batch] = await executor
+      .update(ticketBatches)
+      .set({ ...data, updatedAt: new Date() })
+      .where(and(eq(ticketBatches.id, id), eq(ticketBatches.eventId, eventId)))
+      .returning();
+    return batch;
+  }
+
+  async deleteBatch(
+    eventId: string,
+    id: string,
+    executor: DbExecutor = this.db,
+  ) {
+    await executor
+      .delete(ticketBatches)
+      .where(and(eq(ticketBatches.id, id), eq(ticketBatches.eventId, eventId)));
+  }
+
+  findCategoriesOfBatch(batchId: string, executor: DbExecutor = this.db) {
+    return executor
+      .select()
+      .from(ticketTypes)
+      .where(eq(ticketTypes.batchId, batchId));
   }
 
   async findById(eventId: string, id: string, executor: DbExecutor = this.db) {

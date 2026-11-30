@@ -45,6 +45,7 @@ function makeEvent(overrides: Partial<Event> = {}): Event {
     photoUrl: null,
     featured: false,
     expectedAudience: null,
+    batchMode: 'dated',
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,

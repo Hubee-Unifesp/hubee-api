@@ -50,6 +50,7 @@ function makeEvent(overrides: Partial<Event> = {}): Event {
     photoUrl: null,
     featured: false,
     expectedAudience: null,
+    batchMode: 'dated',
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -64,6 +65,8 @@ function makeTicketType(overrides: Partial<TicketType> = {}): TicketType {
     price: 50,
     quantity: 10,
     modality: 'inteira',
+    batchId: 'batch-1',
+    description: null,
     salesStartDate: null,
     salesEndDate: null,
     createdAt: new Date(),
@@ -108,6 +111,7 @@ describe('OrderService', () => {
   };
   let ticketTypeService: {
     lockForPurchase: jest.Mock<TicketTypeService['lockForPurchase']>;
+    findOnSaleIds: jest.Mock<TicketTypeService['findOnSaleIds']>;
   };
   let notificationsService: {
     notifyOrderCancelled: jest.Mock<
@@ -153,6 +157,9 @@ describe('OrderService', () => {
     };
     ticketTypeService = {
       lockForPurchase: jest.fn<TicketTypeService['lockForPurchase']>(),
+      findOnSaleIds: jest.fn<TicketTypeService['findOnSaleIds']>(
+        async () => new Set(['type-1', 'type-2']),
+      ),
     };
     usersService = {
       findOne: jest.fn<UsersService['findOne']>(),
@@ -354,6 +361,11 @@ describe('OrderService', () => {
         ['type-1'],
         tx,
       );
+      expect(ticketTypeService.findOnSaleIds).toHaveBeenCalledWith(
+        ['event-1'],
+        tx,
+        expect.any(Date),
+      );
       expect(orderRepository.create).toHaveBeenCalledWith(
         { userId: 'user-1', totalAmount: 150.3 },
         tx,
@@ -475,22 +487,17 @@ describe('OrderService', () => {
       expect(orderRepository.create).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['que ainda não abriu', { salesStartDate: new Date('2999-01-01') }],
-      ['que já fechou', { salesEndDate: new Date('2000-01-01') }],
-    ])(
-      'recusa comprar de lote com janela de vendas %s',
-      async (_label, lot) => {
-        givenLot(lot);
+    it('recusa comprar categoria cujo lote não está vendendo (fora da janela ou na fila)', async () => {
+      givenLot({ salesStartDate: new Date('2999-01-01') });
+      ticketTypeService.findOnSaleIds.mockResolvedValue(new Set());
 
-        await expect(
-          service.create(mockAuthUser, {
-            items: [{ ticketTypeId: 'type-1', quantity: 1 }],
-          }),
-        ).rejects.toThrow('As vendas do lote "1º lote"');
-        expect(orderRepository.create).not.toHaveBeenCalled();
-      },
-    );
+      await expect(
+        service.create(mockAuthUser, {
+          items: [{ ticketTypeId: 'type-1', quantity: 1 }],
+        }),
+      ).rejects.toThrow('As vendas do lote "1º lote"');
+      expect(orderRepository.create).not.toHaveBeenCalled();
+    });
 
     it('vende lote dentro da própria janela de vendas', async () => {
       givenLot({
@@ -503,6 +510,20 @@ describe('OrderService', () => {
           items: [{ ticketTypeId: 'type-1', quantity: 1 }],
         }),
       ).resolves.toBeDefined();
+    });
+
+    it('recusa lote que ainda não é o atual da fila, mesmo com saldo e janela aberta', async () => {
+      givenLot({ batch: '2º lote' });
+      ticketTypeService.findOnSaleIds.mockResolvedValue(new Set(['type-0']));
+
+      await expect(
+        service.create(mockAuthUser, {
+          items: [{ ticketTypeId: 'type-1', quantity: 1 }],
+        }),
+      ).rejects.toThrow(
+        'As vendas do lote "2º lote" do evento "Festa Junina" não estão abertas: só o lote da vez vende, e ele vira quando esgota, vence ou é encerrado',
+      );
+      expect(orderRepository.create).not.toHaveBeenCalled();
     });
 
     it('recusa criar pedido se perfil estiver incompleto', async () => {

@@ -4,6 +4,7 @@ import {
   EVENT_CATEGORIES,
   eventAgeRating,
   eventStatus,
+  ticketBatchMode,
 } from '../../database/schema';
 
 /** Contrato de saída (público) de um evento. */
@@ -67,6 +68,14 @@ export class EventResponseDto {
   @Expose()
   @ApiProperty()
   featured: boolean;
+
+  @Expose()
+  @ApiProperty({
+    enum: ticketBatchMode.enumValues,
+    description:
+      'dated: os lotes viram pelas datas; manual: o organizador encerra cada lote. Nos dois, o lote vira quando esgota.',
+  })
+  batchMode: string;
 
   @Expose()
   @ApiProperty()
