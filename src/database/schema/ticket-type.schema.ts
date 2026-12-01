@@ -81,7 +81,7 @@ export const ticketTypes = pgTable(
   },
   (table) => [
     index('ticket_types_event_id_idx').on(table.eventId),
-    check('ticket_types_price_positive', sql`${table.price} >= 0`),
+    check('ticket_types_price_non_negative', sql`${table.price} >= 0`),
   ],
 );
 

@@ -338,4 +338,60 @@ describe('Migrations Drizzle (Postgres em memória)', () => {
 
     expect(await catalog(pg)).toEqual(expected);
   });
+
+  it('substitui a constraint legada price > 0 de ticket_types para liberar ingressos gratuitos (price = 0)', async () => {
+    const db = database();
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await pg.exec(`
+      ALTER TABLE "ticket_types" DROP CONSTRAINT "ticket_types_price_non_negative";
+      ALTER TABLE "ticket_types" ADD CONSTRAINT "ticket_types_price_positive" CHECK ("ticket_types"."price" > 0);
+      DELETE FROM "drizzle"."__drizzle_migrations" WHERE "created_at" >= 1796083800000;
+    `);
+
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+
+    expect(await catalog(pg)).toEqual(expected);
+
+    const {
+      rows: [ids],
+    } = await pg.query<{ event_id: string; batch_id: string }>(`
+      WITH addr AS (
+        INSERT INTO "addresses" ("zip_code", "street", "number", "neighborhood", "city", "state")
+        VALUES ('01310-100', 'Av. Paulista', '100', 'Bela Vista', 'São Paulo', 'SP')
+        RETURNING "id"
+      ), ven AS (
+        INSERT INTO "venues" ("name", "max_capacity", "address_id")
+        SELECT 'Arena', 500, "id" FROM addr
+        RETURNING "id"
+      ), org AS (
+        INSERT INTO "organizations" ("name")
+        VALUES ('Org Gratuita')
+        RETURNING "id"
+      ), ev AS (
+        INSERT INTO "events" ("name", "organizer_id", "venue_id", "start_date", "end_date")
+        SELECT 'Evento Gratuito', org.id, ven.id, '2027-05-01T18:00:00Z', '2027-05-01T22:00:00Z'
+        FROM org, ven
+        RETURNING "id"
+      ), bat AS (
+        INSERT INTO "ticket_batches" ("event_id", "name", "position")
+        SELECT ev.id, '1º Lote', 1 FROM ev
+        RETURNING "id"
+      )
+      SELECT ev.id AS event_id, bat.id AS batch_id FROM ev, bat
+    `);
+
+    await pg.query(
+      `INSERT INTO "ticket_types" ("event_id", "batch_id", "batch", "price", "quantity", "modality")
+       VALUES ($1, $2, '1º Lote - Inteira', 0, 100, 'inteira')`,
+      [ids.event_id, ids.batch_id],
+    );
+
+    await expect(
+      pg.query(
+        `INSERT INTO "ticket_types" ("event_id", "batch_id", "batch", "price", "quantity", "modality")
+         VALUES ($1, $2, '1º Lote - Meia', -1, 50, 'meia')`,
+        [ids.event_id, ids.batch_id],
+      ),
+    ).rejects.toThrow(/ticket_types_price_non_negative/);
+  });
 });
