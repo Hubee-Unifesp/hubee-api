@@ -120,6 +120,13 @@
       "when": 1796042640273,
       "tag": "0016_ticket_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796083800000,
+      "tag": "0017_ticket_types_price_non_negative",
+      "breakpoints": true
     }
   ]
 }
