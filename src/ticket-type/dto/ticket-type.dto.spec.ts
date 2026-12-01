@@ -82,6 +82,12 @@ describe('CreateTicketTypeDto', () => {
     expect(dto.quantity).toBe(0);
   });
 
+  it('aceita valor zero (ingresso gratuito)', async () => {
+    await expect(
+      validationErrorsFor(CreateTicketTypeDto, { ...validPayload, price: 0 }),
+    ).resolves.toEqual([]);
+  });
+
   it('recusa valor negativo', async () => {
     await expect(
       validationErrorsFor(CreateTicketTypeDto, { ...validPayload, price: -10 }),

@@ -426,14 +426,16 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
       for (const [batchId, modality, price] of [
         [primeiro.body.id, 'inteira', 80],
         [primeiro.body.id, 'meia', 40],
+        [primeiro.body.id, 'cortesia', 0],
         [segundo.body.id, 'inteira', 100],
       ] as const) {
         const created = await http()
           .post(`/events/${batchEvent}/ticket-types`)
           .set(as('organizer'))
-          .send({ batchId, modality, price, quantity: 50 })
+          .send({ batchId, modality, price, quantity: 50, description: null })
           .expect(201);
         expect(created.body.batchId).toBe(batchId);
+        expect(created.body.price).toBe(price);
       }
 
       await http()
@@ -462,6 +464,7 @@ describe('Lotes de ingressos por organizadores (banco em memória)', () => {
       ).toEqual([
         ['1º Lote - Inteira', true],
         ['1º Lote - Meia', true],
+        ['1º Lote - Cortesia', true],
       ]);
 
       await database
